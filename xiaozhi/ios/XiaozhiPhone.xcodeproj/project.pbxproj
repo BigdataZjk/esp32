@@ -1,0 +1,246 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    classes = {
+    };
+    objectVersion = 56;
+    objects = {
+
+/* Begin PBXBuildFile section */
+        2A0000000000000000000000 /* BadgeBLE.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000000 /* BadgeBLE.swift */; };
+        2A0000000000000000000001 /* PhoneAssistant.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000001 /* PhoneAssistant.swift */; };
+        2A0000000000000000000002 /* PhoneKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000002 /* PhoneKeychain.swift */; };
+        2A0000000000000000000003 /* PhoneUsageConsole.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000003 /* PhoneUsageConsole.swift */; };
+        2A0000000000000000000004 /* PhoneVoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000004 /* PhoneVoice.swift */; };
+        2A0000000000000000000005 /* XiaozhiPhoneApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000005 /* XiaozhiPhoneApp.swift */; };
+        2A0000000000000000000006 /* BadgeFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000006 /* BadgeFrame.swift */; };
+        2A0000000000000000000007 /* DeepSeek.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000007 /* DeepSeek.swift */; };
+        2A0000000000000000000008 /* DeepSeekUsage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000008 /* DeepSeekUsage.swift */; };
+        2A0000000000000000000009 /* DeepSeekUsagePage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000009 /* DeepSeekUsagePage.swift */; };
+        2A000000000000000000000A /* ReplyOpusEncoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000000000000000000000A /* ReplyOpusEncoder.swift */; };
+        2A000000000000000000000B /* Voice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000000000000000000000B /* Voice.swift */; };
+        2A000000000000000000000C /* PhoneConversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000000000000000000000C /* PhoneConversation.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+        1A0000000000000000000000 /* BadgeBLE.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BadgeBLE.swift; path = Sources/BadgeBLE.swift; sourceTree = "<group>"; };
+        1A0000000000000000000001 /* PhoneAssistant.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PhoneAssistant.swift; path = Sources/PhoneAssistant.swift; sourceTree = "<group>"; };
+        1A0000000000000000000002 /* PhoneKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PhoneKeychain.swift; path = Sources/PhoneKeychain.swift; sourceTree = "<group>"; };
+        1A0000000000000000000003 /* PhoneUsageConsole.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PhoneUsageConsole.swift; path = "../../deepseek-usage/ios/PhoneUsageConsole.swift"; sourceTree = "<group>"; };
+        1A0000000000000000000004 /* PhoneVoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PhoneVoice.swift; path = Sources/PhoneVoice.swift; sourceTree = "<group>"; };
+        1A0000000000000000000005 /* XiaozhiPhoneApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = XiaozhiPhoneApp.swift; path = Sources/XiaozhiPhoneApp.swift; sourceTree = "<group>"; };
+        1A0000000000000000000006 /* BadgeFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BadgeFrame.swift; path = ../shared/BadgeFrame.swift; sourceTree = "<group>"; };
+        1A0000000000000000000007 /* DeepSeek.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DeepSeek.swift; path = Sources/DeepSeek.swift; sourceTree = "<group>"; };
+        1A0000000000000000000008 /* DeepSeekUsage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DeepSeekUsage.swift; path = "../../deepseek-usage/ios/DeepSeekUsage.swift"; sourceTree = "<group>"; };
+        1A0000000000000000000009 /* DeepSeekUsagePage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DeepSeekUsagePage.swift; path = "../../deepseek-usage/ios/DeepSeekUsagePage.swift"; sourceTree = "<group>"; };
+        1A000000000000000000000A /* ReplyOpusEncoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ReplyOpusEncoder.swift; path = Sources/ReplyOpusEncoder.swift; sourceTree = "<group>"; };
+        1A000000000000000000000B /* Voice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Voice.swift; path = ../shared/Voice.swift; sourceTree = "<group>"; };
+        1A000000000000000000000C /* PhoneConversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PhoneConversation.swift; path = Sources/PhoneConversation.swift; sourceTree = "<group>"; };
+        1A0000000000000000000064 /* XiaozhiPhone.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = XiaozhiPhone.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+        1A0000000000000000000066 /* Frameworks */ = {
+            isa = PBXFrameworksBuildPhase;
+            buildActionMask = 2147483647;
+            files = (
+            );
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+        1A0000000000000000000068 = {
+            isa = PBXGroup;
+            children = (
+                1A0000000000000000000000 /* BadgeBLE.swift */,
+                1A0000000000000000000001 /* PhoneAssistant.swift */,
+                1A0000000000000000000002 /* PhoneKeychain.swift */,
+                1A0000000000000000000003 /* PhoneUsageConsole.swift */,
+                1A0000000000000000000004 /* PhoneVoice.swift */,
+                1A0000000000000000000005 /* XiaozhiPhoneApp.swift */,
+                1A0000000000000000000006 /* BadgeFrame.swift */,
+                1A0000000000000000000007 /* DeepSeek.swift */,
+                1A0000000000000000000008 /* DeepSeekUsage.swift */,
+                1A0000000000000000000009 /* DeepSeekUsagePage.swift */,
+                1A000000000000000000000A /* ReplyOpusEncoder.swift */,
+                1A000000000000000000000B /* Voice.swift */,
+                1A000000000000000000000C /* PhoneConversation.swift */,
+                1A0000000000000000000069 /* Products */,
+            );
+            sourceTree = "<group>";
+        };
+        1A0000000000000000000069 /* Products */ = {
+            isa = PBXGroup;
+            children = (
+                1A0000000000000000000064 /* XiaozhiPhone.app */,
+            );
+            name = Products;
+            sourceTree = "<group>";
+        };
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+        1A000000000000000000006A /* XiaozhiPhone */ = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = 1A0000000000000000000071 /* Build configuration list for PBXNativeTarget "XiaozhiPhone" */;
+            buildPhases = (
+                1A0000000000000000000065 /* Sources */,
+                1A0000000000000000000066 /* Frameworks */,
+                1A0000000000000000000067 /* Resources */,
+            );
+            buildRules = (
+            );
+            dependencies = (
+            );
+            name = XiaozhiPhone;
+            productName = XiaozhiPhone;
+            productReference = 1A0000000000000000000064 /* XiaozhiPhone.app */;
+            productType = "com.apple.product-type.application";
+        };
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+        1A000000000000000000006B /* Project object */ = {
+            isa = PBXProject;
+            attributes = {
+                LastUpgradeCheck = 2700;
+            };
+            buildConfigurationList = 1A0000000000000000000070 /* Build configuration list for PBXProject "XiaozhiPhone" */;
+            compatibilityVersion = "Xcode 14.0";
+            developmentRegion = zh_CN;
+            hasScannedForEncodings = 0;
+            knownRegions = (
+                zh_CN,
+                en,
+                Base,
+            );
+            mainGroup = 1A0000000000000000000068;
+            productRefGroup = 1A0000000000000000000069 /* Products */;
+            projectDirPath = "";
+            projectRoot = "";
+            targets = (
+                1A000000000000000000006A /* XiaozhiPhone */,
+            );
+        };
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+        1A0000000000000000000067 /* Resources */ = {
+            isa = PBXResourcesBuildPhase;
+            buildActionMask = 2147483647;
+            files = (
+            );
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+        1A0000000000000000000065 /* Sources */ = {
+            isa = PBXSourcesBuildPhase;
+            buildActionMask = 2147483647;
+            files = (
+                2A0000000000000000000000 /* BadgeBLE.swift in Sources */,
+                2A0000000000000000000001 /* PhoneAssistant.swift in Sources */,
+                2A0000000000000000000002 /* PhoneKeychain.swift in Sources */,
+                2A0000000000000000000003 /* PhoneUsageConsole.swift in Sources */,
+                2A0000000000000000000004 /* PhoneVoice.swift in Sources */,
+                2A0000000000000000000005 /* XiaozhiPhoneApp.swift in Sources */,
+                2A0000000000000000000006 /* BadgeFrame.swift in Sources */,
+                2A0000000000000000000007 /* DeepSeek.swift in Sources */,
+                2A0000000000000000000008 /* DeepSeekUsage.swift in Sources */,
+                2A0000000000000000000009 /* DeepSeekUsagePage.swift in Sources */,
+                2A000000000000000000000A /* ReplyOpusEncoder.swift in Sources */,
+                2A000000000000000000000B /* Voice.swift in Sources */,
+                2A000000000000000000000C /* PhoneConversation.swift in Sources */,
+            );
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+        1A000000000000000000006C /* Debug */ = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+                SDKROOT = iphoneos;
+                SUPPORTED_PLATFORMS = iphoneos;
+                SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+                SWIFT_VERSION = 6.0;
+                TARGETED_DEVICE_FAMILY = 1;
+            };
+            name = Debug;
+        };
+        1A000000000000000000006D /* Release */ = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+                SDKROOT = iphoneos;
+                SUPPORTED_PLATFORMS = iphoneos;
+                SWIFT_OPTIMIZATION_LEVEL = "-O";
+                SWIFT_VERSION = 6.0;
+                TARGETED_DEVICE_FAMILY = 1;
+            };
+            name = Release;
+        };
+        1A000000000000000000006E /* Debug */ = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                CODE_SIGN_STYLE = Automatic;
+                GENERATE_INFOPLIST_FILE = NO;
+                HEADER_SEARCH_PATHS = "$(SRCROOT)/../../.build/iphone-opus/include";
+                INFOPLIST_FILE = Info.plist;
+                LIBRARY_SEARCH_PATHS = "$(SRCROOT)/../../.build/iphone-opus/lib";
+                OTHER_LDFLAGS = (
+                    "$(inherited)",
+                    "-lopus",
+                );
+                PRODUCT_BUNDLE_IDENTIFIER = com.local.xiaozhi.iphone;
+                PRODUCT_NAME = XiaozhiPhone;
+                SWIFT_INCLUDE_PATHS = "$(SRCROOT)/../shared/Opus";
+            };
+            name = Debug;
+        };
+        1A000000000000000000006F /* Release */ = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                CODE_SIGN_STYLE = Automatic;
+                GENERATE_INFOPLIST_FILE = NO;
+                HEADER_SEARCH_PATHS = "$(SRCROOT)/../../.build/iphone-opus/include";
+                INFOPLIST_FILE = Info.plist;
+                LIBRARY_SEARCH_PATHS = "$(SRCROOT)/../../.build/iphone-opus/lib";
+                OTHER_LDFLAGS = (
+                    "$(inherited)",
+                    "-lopus",
+                );
+                PRODUCT_BUNDLE_IDENTIFIER = com.local.xiaozhi.iphone;
+                PRODUCT_NAME = XiaozhiPhone;
+                SWIFT_INCLUDE_PATHS = "$(SRCROOT)/../shared/Opus";
+            };
+            name = Release;
+        };
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+        1A0000000000000000000070 /* Build configuration list for PBXProject "XiaozhiPhone" */ = {
+            isa = XCConfigurationList;
+            buildConfigurations = (
+                1A000000000000000000006C /* Debug */,
+                1A000000000000000000006D /* Release */,
+            );
+            defaultConfigurationIsVisible = 0;
+            defaultConfigurationName = Release;
+        };
+        1A0000000000000000000071 /* Build configuration list for PBXNativeTarget "XiaozhiPhone" */ = {
+            isa = XCConfigurationList;
+            buildConfigurations = (
+                1A000000000000000000006E /* Debug */,
+                1A000000000000000000006F /* Release */,
+            );
+            defaultConfigurationIsVisible = 0;
+            defaultConfigurationName = Release;
+        };
+/* End XCConfigurationList section */
+    };
+    rootObject = 1A000000000000000000006B /* Project object */;
+}

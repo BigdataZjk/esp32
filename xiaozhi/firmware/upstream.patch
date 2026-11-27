@@ -1,0 +1,457 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1df7625689b5243d49767f40dbcf8177cd81739b..84497e173fccd25db9c62c4c7ea83390d8947f2a 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -11,3 +11,7 @@ idf_build_set_property(MINIMAL_BUILD ON)
+ 
+ set(PROJECT_VER "2.6.0")
+ project(xiaozhi)
++
++if(CONFIG_WAVESHARE_1_75C_MAC_BRIDGE)
++    include(main/boards/waveshare/esp32-s3-touch-amoled-1.75/enterprise/tls.cmake)
++endif()
+diff --git a/main/CMakeLists.txt b/main/CMakeLists.txt
+index 8577324d3a554855f302a8f4f8686589bdf56b4e..7431b450811eb88cf6a105e6c35bc37bfa9e7a42 100644
+--- a/main/CMakeLists.txt
++++ b/main/CMakeLists.txt
+@@ -461,6 +461,9 @@ elseif(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_AMOLED_1_75C)
+     set(BUILTIN_TEXT_FONT font_noto_sans_basic_30_4)
+     set(BUILTIN_ICON_FONT font_material_symbols_30_4)
+     set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_64)
++    if(CONFIG_WAVESHARE_1_75C_MAC_BRIDGE)
++        set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)
++    endif()
+ elseif(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_1_83)
+     set(BOARD_DIR "waveshare/esp32-s3-touch-lcd-1.83")
+     set(BUILTIN_TEXT_FONT font_noto_sans_basic_16_4)
+@@ -1198,10 +1201,10 @@ if(CONFIG_BOARD_TYPE_ESP32_P4_FUNCTION_EV_BOARD)
+     )
+ endif()
+ # The Otto camera board uses the USB Serial/JTAG host connection to detect
+-# charging from a USB port. The board is ESP32-S3 only, so require the driver
+-# on that target and keep other target builds unchanged.
++# charging from a USB port. Its networking and USB dependencies are expanded
++# before the board Kconfig options are available.
+ if(IDF_TARGET STREQUAL "esp32s3")
+-    list(APPEND MAIN_PRIV_REQUIRES_EXTRA esp_driver_usb_serial_jtag)
++    list(APPEND MAIN_PRIV_REQUIRES_EXTRA esp_driver_usb_serial_jtag esp_http_client wpa_supplicant)
+ endif()
+ idf_component_register(SRCS ${SOURCES}
+                     EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS}
+@@ -1234,6 +1237,12 @@ idf_component_register(SRCS ${SOURCES}
+                         ${MAIN_PRIV_REQUIRES_EXTRA}
+                     )
+ 
++if(CONFIG_WAVESHARE_1_75C_MAC_BRIDGE AND NOT CMAKE_BUILD_EARLY_EXPANSION)
++    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/boards/${BOARD_DIR}/badge_motion.cc"
++        "${CMAKE_CURRENT_SOURCE_DIR}/boards/${BOARD_DIR}/esp32-s3-touch-amoled-1.75.cc"
++        APPEND PROPERTY COMPILE_OPTIONS -O2)
++endif()
++
+ # Keep project-owned C++ on GNU C++23. ESP-IDF 6 may default to a newer
+ # dialect; pin the baseline so main/ does not depend on it.
+ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+diff --git a/main/Kconfig.projbuild b/main/Kconfig.projbuild
+index ae0d43567a4cb817aae9c03c323d9092a330bc54..60c722acff40e515ae1e680e1b020bc3ef965ce7 100644
+--- a/main/Kconfig.projbuild
++++ b/main/Kconfig.projbuild
+@@ -967,6 +967,11 @@ choice DISPLAY_STYLE
+             || BOARD_TYPE_ESP_SENSAIRSHUTTLE || BOARD_TYPE_STACKCHAN
+ endchoice
+ 
++config WAVESHARE_1_75C_MAC_BRIDGE
++    bool "Use the Mac USB/Wi-Fi bridge and DeepSeek dashboard"
++    depends on BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_AMOLED_1_75C
++    default n
++
+ config JC4827W543_EXTERNAL_AMP
+     bool "JC4827W543: external I2S amplifier instead of the on-board NS4168"
+     depends on BOARD_TYPE_GUITION_JC4827W543
+diff --git a/main/application.cc b/main/application.cc
+index 300a36cc1444389c243d6e77387ebb8d298a061d..e4f9fb7498c519093a45aaca095258c270df89ca 100644
+--- a/main/application.cc
++++ b/main/application.cc
+@@ -63,6 +63,14 @@ Application::~Application() {
+ 
+ bool Application::SetDeviceState(DeviceState state) { return state_machine_.TransitionTo(state); }
+ 
++void Application::SetStatusClockEnabled(bool enabled) {
++    if (enabled && !esp_timer_is_active(clock_timer_handle_)) {
++        esp_timer_start_periodic(clock_timer_handle_, 1000000);
++    } else if (!enabled && esp_timer_is_active(clock_timer_handle_)) {
++        esp_timer_stop(clock_timer_handle_);
++    }
++}
++
+ void Application::Initialize() {
+     auto& board = Board::GetInstance();
+     SetDeviceState(kDeviceStateStarting);
+@@ -113,7 +121,16 @@ void Application::Initialize() {
+     });
+ 
+     // Start the clock timer to update the status bar
+-    esp_timer_start_periodic(clock_timer_handle_, 1000000);
++    SetStatusClockEnabled(true);
++
++#if CONFIG_WAVESHARE_1_75C_MAC_BRIDGE
++    if (auto local_protocol = board.CreateLocalProtocol()) {
++        SetDeviceState(kDeviceStateActivating);
++        InitializeProtocol(std::move(local_protocol));
++        SetDeviceState(kDeviceStateIdle);
++        return;
++    }
++#endif
+ 
+     // Add MCP common tools (only once during initialization)
+     auto& mcp_server = McpServer::GetInstance();
+@@ -567,14 +584,16 @@ void Application::CheckNewVersion() {
+     }
+ }
+ 
+-void Application::InitializeProtocol() {
++void Application::InitializeProtocol(std::unique_ptr<Protocol> local_protocol) {
+     auto& board = Board::GetInstance();
+     auto display = board.GetDisplay();
+     auto codec = board.GetAudioCodec();
+ 
+     display->SetStatus(Lang::Strings::LOADING_PROTOCOL);
+ 
+-    if (ota_->HasMqttConfig()) {
++    if (local_protocol) {
++        protocol_ = std::move(local_protocol);
++    } else if (ota_->HasMqttConfig()) {
+         protocol_ = std::make_unique<MqttProtocol>();
+     } else if (ota_->HasWebsocketConfig()) {
+         protocol_ = std::make_unique<WebsocketProtocol>();
+diff --git a/main/application.h b/main/application.h
+index 866c2a7edb08db440448afa3c72be6db96565c3f..f5ffe0d9c384b2e6527a5c1bb7fe8cc87c7f249b 100644
+--- a/main/application.h
++++ b/main/application.h
+@@ -83,6 +83,7 @@ public:
+      */
+     void Schedule(std::function<void()>&& callback);
+     void NotifyProtocolPending() { xEventGroupSetBits(event_group_, MAIN_EVENT_PROTOCOL_PENDING); }
++    void SetStatusClockEnabled(bool enabled);
+ 
+     /**
+      * Alert with status, message, emotion and optional sound
+@@ -187,7 +188,7 @@ private:
+     // Helper methods
+     void CheckAssetsVersion();
+     void CheckNewVersion();
+-    void InitializeProtocol();
++    void InitializeProtocol(std::unique_ptr<Protocol> local_protocol = nullptr);
+     void ShowActivationCode(const std::string& code, const std::string& message);
+     void SetListeningMode(ListeningMode mode);
+     ListeningMode GetDefaultListeningMode() const;
+diff --git a/main/audio/audio_service.cc b/main/audio/audio_service.cc
+index 358a0949fa8810ea61600df62916e2f54b45f061..2a290f010cc923f2281eeed27d57a2f57ed18992 100644
+--- a/main/audio/audio_service.cc
++++ b/main/audio/audio_service.cc
+@@ -1,5 +1,7 @@
+ #include "audio_service.h"
+ #include <esp_log.h>
++#include <algorithm>
++#include <cstdlib>
+ #include <cstring>
+ 
+ #define RATE_CVT_CFG(_src_rate, _dest_rate, _channel)                                        \
+@@ -180,6 +182,8 @@ void AudioService::Stop() {
+     {
+         std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+         ++playback_generation_;
++        playback_prime_frames_ = 0;
++        playback_priming_ = false;
+         audio_encode_queue_.clear();
+         audio_decode_queue_.clear();
+         audio_playback_queue_.clear();
+@@ -383,7 +387,7 @@ void AudioService::OpusCodecTask() {
+         std::unique_lock<std::mutex> lock(audio_queue_mutex_);
+         audio_queue_cv_.wait(lock, [this]() {
+             return service_stopped_.load() || !audio_encode_queue_.empty() ||
+-                   (!audio_decode_queue_.empty() &&
++                   (!playback_priming_ && !audio_decode_queue_.empty() &&
+                     audio_playback_queue_.size() < MAX_PLAYBACK_TASKS_IN_QUEUE);
+         });
+         if (service_stopped_.load()) {
+@@ -391,7 +395,7 @@ void AudioService::OpusCodecTask() {
+         }
+ 
+         /* Decode the audio from decode queue */
+-        if (!audio_decode_queue_.empty() &&
++        if (!playback_priming_ && !audio_decode_queue_.empty() &&
+             audio_playback_queue_.size() < MAX_PLAYBACK_TASKS_IN_QUEUE) {
+             auto packet = std::move(audio_decode_queue_.front());
+             audio_decode_queue_.pop_front();
+@@ -490,6 +494,17 @@ void AudioService::OpusCodecTask() {
+                     packet->payload.resize(out.encoded_bytes);
+ 
+                     if (task.type == kAudioTaskTypeEncodeToSendQueue) {
++#if CONFIG_WAVESHARE_1_75C_MAC_BRIDGE
++                        auto& peaks = packet->microphone_peaks;
++                        for (size_t i = 0; i < peaks.size(); ++i) {
++                            const size_t end = (i + 1) * task.pcm.size() / peaks.size();
++                            int peak = 0;
++                            for (size_t j = i * task.pcm.size() / peaks.size(); j < end; ++j) {
++                                peak = std::max(peak, std::abs(static_cast<int>(task.pcm[j])));
++                            }
++                            peaks[i] = static_cast<uint16_t>(peak);
++                        }
++#endif
+                         {
+                             std::lock_guard<std::mutex> lock2(audio_queue_mutex_);
+                             /* Never let a full send queue stall encoding: stale realtime
+@@ -622,8 +637,14 @@ bool AudioService::PushPacketToDecodeQueue(std::unique_ptr<AudioStreamPacket> pa
+     if (service_stopped_.load() || generation != playback_generation_) {
+         return false;
+     }
++    if (IsPlaybackDrainedLocked()) {
++        playback_priming_ = playback_prime_frames_ > 0;
++    }
+     playback_drained_notified_ = false;
+     audio_decode_queue_.push_back(std::move(packet));
++    if (playback_priming_ && audio_decode_queue_.size() >= playback_prime_frames_) {
++        playback_priming_ = false;
++    }
+     audio_queue_cv_.notify_all();
+     return true;
+ }
+@@ -710,6 +731,11 @@ void AudioService::ReleaseWakeWordResources() {
+ #endif
+ }
+ 
++bool AudioService::PrepareVoiceCapture() {
++    voice_capture_prepared_ = InitializeAudioEngine();
++    return voice_capture_prepared_;
++}
++
+ void AudioService::EnableVoiceProcessing(bool enable) {
+     ESP_LOGD(TAG, "%s voice processing", enable ? "Enabling" : "Disabling");
+ 
+@@ -718,7 +744,7 @@ void AudioService::EnableVoiceProcessing(bool enable) {
+             return;
+         }
+         ResetDecoder();
+-        audio_input_need_warmup_ = true;
++        audio_input_need_warmup_ = !voice_capture_prepared_;
+         {
+             std::lock_guard<std::mutex> lock(input_resampler_mutex_);
+             if (input_resampler_ != nullptr) {
+@@ -799,11 +825,27 @@ bool AudioService::IsPlaybackIdle() {
+     return IsPlaybackDrainedLocked();
+ }
+ 
++size_t AudioService::PlaybackBacklog() {
++    std::lock_guard<std::mutex> lock(audio_queue_mutex_);
++    return PlaybackBacklogLocked();
++}
++
++void AudioService::SetPlaybackPrimingSize(size_t packets) {
++    std::lock_guard<std::mutex> lock(audio_queue_mutex_);
++    playback_prime_frames_ = std::min<size_t>(packets, MAX_DECODE_PACKETS_IN_QUEUE);
++    if (playback_priming_ && audio_decode_queue_.size() >= playback_prime_frames_) {
++        playback_priming_ = false;
++        audio_queue_cv_.notify_all();
++    }
++}
++
+ void AudioService::ResetDecoder() {
+     bool notify_drained = false;
+     {
+         std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+         ++playback_generation_;
++        playback_prime_frames_ = 0;
++        playback_priming_ = false;
+         std::unique_lock<std::mutex> decoder_lock(decoder_mutex_);
+         if (opus_decoder_ != nullptr) {
+             esp_opus_dec_reset(opus_decoder_);
+@@ -822,8 +864,12 @@ void AudioService::ResetDecoder() {
+ }
+ 
+ bool AudioService::IsPlaybackDrainedLocked() const {
+-    return audio_decode_queue_.empty() && audio_playback_queue_.empty() && !decode_in_flight_ &&
+-           !output_in_flight_;
++    return PlaybackBacklogLocked() == 0;
++}
++
++size_t AudioService::PlaybackBacklogLocked() const {
++    return audio_decode_queue_.size() + audio_playback_queue_.size() + decode_in_flight_ +
++           output_in_flight_;
+ }
+ 
+ bool AudioService::MarkPlaybackDrainedLocked() {
+diff --git a/main/audio/audio_service.h b/main/audio/audio_service.h
+index b79d03377f6266d7a8dce111c4d89f389ca910a0..4d35257d98c3d37be3002a3817bedc6ec1b4ba43 100644
+--- a/main/audio/audio_service.h
++++ b/main/audio/audio_service.h
+@@ -126,6 +126,8 @@ public:
+     bool IsVoiceDetected() const { return voice_detected_; }
+     bool IsIdle();
+     bool IsPlaybackIdle();
++    size_t PlaybackBacklog();
++    void SetPlaybackPrimingSize(size_t packets);
+     bool IsWakeWordRunning() const {
+         return xEventGroupGetBits(event_group_) & AS_EVENT_WAKE_WORD_RUNNING;
+     }
+@@ -137,6 +139,7 @@ public:
+     void EnableWakeWordDetection(bool enable);
+     void ReleaseWakeWordResources();
+     void EnableVoiceProcessing(bool enable);
++    bool PrepareVoiceCapture();
+     void EnableAudioTesting(bool enable);
+     void EnableDeviceAec(bool enable);
+ 
+@@ -193,6 +196,8 @@ private:
+     FixedQueue<AudioTask, MAX_PLAYBACK_TASKS_IN_QUEUE> audio_playback_queue_;
+     bool decode_in_flight_ = false;
+     bool output_in_flight_ = false;
++    size_t playback_prime_frames_ = 0;
++    bool playback_priming_ = false;
+     bool playback_drained_notified_ = true;
+     uint32_t playback_generation_ = 0;
+     // For server AEC
+@@ -207,6 +212,7 @@ private:
+ #endif
+     std::atomic<bool> service_stopped_{true};
+     std::atomic<bool> audio_input_need_warmup_{false};
++    bool voice_capture_prepared_ = false;
+ 
+     esp_timer_handle_t audio_power_timer_ = nullptr;
+     std::chrono::steady_clock::time_point last_input_time_;
+@@ -220,6 +226,7 @@ private:
+     void SetDecodeSampleRate(int sample_rate, int frame_duration);
+     void CheckAndUpdateAudioPowerState();
+     bool IsPlaybackDrainedLocked() const;
++    size_t PlaybackBacklogLocked() const;
+     bool MarkPlaybackDrainedLocked();
+ };
+ 
+diff --git a/main/audio/codecs/box_audio_codec.cc b/main/audio/codecs/box_audio_codec.cc
+index 952bb5c7987a269cd16a29822e8fb3788f575f25..bc4cb9e00ad47714a48ec5ed04ef084af55fb994 100644
+--- a/main/audio/codecs/box_audio_codec.cc
++++ b/main/audio/codecs/box_audio_codec.cc
+@@ -186,7 +186,10 @@ void BoxAudioCodec::CreateDuplexChannels(gpio_num_t mclk, gpio_num_t bclk, gpio_
+ }
+ 
+ void BoxAudioCodec::SetOutputVolume(int volume) {
+-    ESP_ERROR_CHECK(esp_codec_dev_set_out_vol(output_dev_, volume));
++    std::lock_guard<std::mutex> lock(data_if_mutex_);
++    if (output_enabled_) {
++        ESP_ERROR_CHECK(esp_codec_dev_set_out_vol(output_dev_, volume));
++    }
+     AudioCodec::SetOutputVolume(volume);
+ }
+ 
+diff --git a/main/boards/common/board.cc b/main/boards/common/board.cc
+index b7afbfd20ce295fc91924ecd9d0bca0d6803cc04..45e46233e4857b45a38b6ee281ad553cc79b4891 100644
+--- a/main/boards/common/board.cc
++++ b/main/boards/common/board.cc
+@@ -1,6 +1,7 @@
+ #include "board.h"
+ #include "assets/lang_config.h"
+ #include "display/display.h"
++#include "protocol.h"
+ #include "settings.h"
+ #include "system_info.h"
+ 
+@@ -21,6 +22,8 @@ Board::Board() {
+     ESP_LOGI(TAG, "UUID=%s SKU=%s", uuid_.c_str(), BOARD_NAME);
+ }
+ 
++std::unique_ptr<Protocol> Board::CreateLocalProtocol() { return nullptr; }
++
+ std::string Board::GenerateUuid() {
+     // UUID v4 需要 16 字节的随机数据
+     uint8_t uuid[16];
+diff --git a/main/boards/common/board.h b/main/boards/common/board.h
+index 53dfecb40b36e954fb3bfe4ea7df84d9a93fb105..4b00e2ed661fd2f9ae6fe90e6218d281dc947ba8 100644
+--- a/main/boards/common/board.h
++++ b/main/boards/common/board.h
+@@ -7,6 +7,7 @@
+ #include <udp.h>
+ #include <string>
+ #include <functional>
++#include <memory>
+ #include <network_interface.h>
+ #include <esp_system.h>
+ #include <cJSON.h>
+@@ -48,6 +49,7 @@ using NetworkEventCallback = std::function<void(NetworkEvent event, const std::s
+ void* create_board();
+ class AudioCodec;
+ class Display;
++class Protocol;
+ class Board {
+ private:
+     Board(const Board&) = delete; // 禁用拷贝构造函数
+@@ -80,6 +82,7 @@ public:
+     virtual Display* GetDisplay();
+     virtual Camera* GetCamera();
+     virtual NetworkInterface* GetNetwork() = 0;
++    virtual std::unique_ptr<Protocol> CreateLocalProtocol();
+     virtual void StartNetwork() = 0;
+     virtual void SetNetworkEventCallback(NetworkEventCallback callback) { (void)callback; }
+     virtual const char* GetNetworkStateIcon() = 0;
+diff --git a/main/idf_component.yml b/main/idf_component.yml
+index b89db55312158b5658c24d0cad9153b5cdbf21a8..0d35af3654e7c72845251e4e7bc397c00928279b 100644
+--- a/main/idf_component.yml
++++ b/main/idf_component.yml
+@@ -25,6 +25,10 @@ dependencies:
+   espressif/esp_lcd_panel_io_additions: ^1.0.1~1
+   78/esp_lcd_nv3023: ==1.0.1
+   78/esp-wifi-connect: ~3.3.3
++  espressif/mdns:
++    version: ^1.15.1
++    rules:
++    - if: target == esp32s3 && $CONFIG{WAVESHARE_1_75C_MAC_BRIDGE} == True
+   # Stay below the P4 rev>=3.0 CMake gate until rev-1.x boards are retired.
+   espressif/esp_audio_effects: ~1.3.0
+   espressif/esp_audio_codec: ~2.5.0
+diff --git a/main/protocols/protocol.h b/main/protocols/protocol.h
+index b14dbdea9c20e5a302f8db9d597790be0a2783d8..abd0289cf00c7aa8d8bc5b91630a5682f1cf6a10 100644
+--- a/main/protocols/protocol.h
++++ b/main/protocols/protocol.h
+@@ -2,6 +2,8 @@
+ #define PROTOCOL_H
+ 
+ #include <cJSON.h>
++#include <sdkconfig.h>
++#include <array>
+ #include <chrono>
+ #include <functional>
+ #include <string>
+@@ -14,6 +16,10 @@ struct AudioStreamPacket {
+     uint32_t playback_id = 0;
+     uint32_t media_position_ms = 0;
+     std::vector<uint8_t> payload;
++#if CONFIG_WAVESHARE_1_75C_MAC_BRIDGE
++    using MicrophonePeaks = std::array<uint16_t, 12>;
++    MicrophonePeaks microphone_peaks{};
++#endif
+ };
+ 
+ struct BinaryProtocol2 {
+diff --git a/scripts/tests/test_startup_assets.py b/scripts/tests/test_startup_assets.py
+index c34cab246f5d105f93f0b478d022e1ff9cb93989..b79275444854f73566d6c43e54d553315866aa62 100644
+--- a/scripts/tests/test_startup_assets.py
++++ b/scripts/tests/test_startup_assets.py
+@@ -43,7 +43,6 @@ class StartupAssetsTests(unittest.TestCase):
+             #define pdMS_TO_TICKS(ms) (ms)
+             void vTaskDelay(int) {}
+             void xEventGroupSetBits(int, int) {}
+-            void esp_timer_start_periodic(int, int) {}
+             enum {
+                 MAIN_EVENT_SEND_AUDIO, MAIN_EVENT_WAKE_WORD_DETECTED,
+                 MAIN_EVENT_VAD_CHANGE, MAIN_EVENT_PLAYBACK_DRAINED,
+@@ -169,10 +168,11 @@ class StartupAssetsTests(unittest.TestCase):
+                 AudioService audio_service_;
+                 NotifyPlayer notify_player_;
+                 StateMachine state_machine_;
+-                int event_group_ = 0, clock_timer_handle_ = 0;
++                int event_group_ = 0;
+                 bool assets_version_checked_ = false;
+                 void Initialize();
+                 void CheckAssetsVersion();
++                void SetStatusClockEnabled(bool) {}
+                 void SetDeviceState(DeviceState) {}
+                 template <class... T> void Alert(T&&...) {}
+                 template <class T> void Schedule(T callback) { callback(); }
