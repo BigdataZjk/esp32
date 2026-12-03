@@ -35,7 +35,7 @@ private:
     void BuildJoinWiFi(bool enterprise = false);
     void BuildEnterpriseWiFi();
     void RefreshWiFiList(const BadgeConnectivity::Status& status);
-    void SelectNetwork(const BadgeConnectivity::Network& network);
+    void SelectNetwork(const BadgeConnectivity::Network& network, bool force_prompt = false);
     void JoinWiFi();
     void AddSlider(const char* title, int y, int minimum, int value, bool brightness);
 

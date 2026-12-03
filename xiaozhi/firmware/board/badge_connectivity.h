@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <mutex>
 #include <optional>
@@ -66,6 +67,9 @@ public:
         bool secured;
         bool supported;
         bool enterprise;
+        uint8_t channel = 0;
+        std::array<uint8_t, 6> bssid{};
+        bool saved = false;
     };
 
     void Start();
@@ -79,13 +83,16 @@ public:
                                  EnterpriseCredentials credentials, uint32_t request = 0);
     bool SaveEnterpriseProfile(std::string_view ssid, const EnterpriseCredentials& credentials);
     bool HasEnterpriseProfile(std::string_view ssid) const;
+    bool HasSavedCredentials(std::string_view ssid, bool enterprise) const;
+    bool ConnectSavedWifi(const char* ssid, bool enterprise, uint8_t channel = 0,
+                          const std::array<uint8_t, 6>* bssid = nullptr);
     bool JoinEnterpriseWifi(const char* ssid, const char* username, const char* password);
     void SetBleEnabled(bool enabled);
     void SetBatteryLevel(int level) { battery_ = level; }
     int BatteryLevel() const { return battery_; }
     Status GetStatus();
     std::vector<Network> GetWifiNetworks(uint32_t* revision = nullptr);
-    bool WifiConnected() const { return !suspended_ && wifi_connected_; }
+    bool WifiConnected() const { return wifi_connected_; }
     const char* DeviceName() const { return device_name_; }
 
 private:
@@ -96,10 +103,13 @@ private:
         uint32_t request = 0;
         uint8_t channel = 0;
         bool pinned_rsa = false;
+        std::array<uint8_t, 6> bssid{};
     };
 
     static WifiSetupResult PendingWifiSetup(const WifiProfile& profile);
     bool QueueWifi(WifiProfile profile);
+    WifiProfile LoadInitialWifiProfile();
+    std::optional<WifiProfile> FindVisibleSaved();
     void Run();
     bool InitializeWifi();
     void ScanNetworks(Status& status);

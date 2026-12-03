@@ -75,7 +75,11 @@ lv_obj_t* Box(lv_obj_t* parent, int x, int y, int width, int height, uint32_t co
     lv_obj_set_pos(box, x, y);
     lv_obj_set_style_bg_color(box, lv_color_hex(color), 0);
     lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(box, 16, 0);
+    lv_obj_set_style_radius(box, 18, 0);
+    if (color == kCard) {
+        lv_obj_set_style_border_color(box, lv_color_hex(0xd8e4f8), 0);
+        lv_obj_set_style_border_width(box, 1, 0);
+    }
     return box;
 }
 
@@ -303,13 +307,14 @@ void BadgeSettings::BuildAudioDisplay() {
 
     auto* row = Box(content_, 0, 174, kContentWidth, 49, kCard);
     Label(row, font_, "自动息屏", LV_ALIGN_LEFT_MID, 15, 0);
-    Label(row, font_, "30 秒", LV_ALIGN_RIGHT_MID, -15, 0, kAccent);
+    Label(row, font_, "30秒暗/1分息", LV_ALIGN_RIGHT_MID, -15, 0, kAccent);
 
     if (backdrop_->Available()) {
         auto* toggle = Toggle(content_, font_, "光谱气泡", [](lv_event_t* event) {
             auto* backdrop = static_cast<BadgeMotion*>(lv_event_get_user_data(event));
             backdrop->SetEnabled(lv_obj_has_state(lv_event_get_target_obj(event), LV_STATE_CHECKED));
         }, backdrop_, 231);
+        lv_obj_set_style_radius(lv_obj_get_parent(toggle), 22, 0);
         SetToggle(toggle, backdrop_->Enabled());
     }
 }
@@ -399,9 +404,22 @@ void BadgeSettings::RefreshWiFiList(const BadgeConnectivity::Status& status) {
                              network.rssi >= -72 ? MATERIAL_SYMBOLS_WIFI_2_BAR : MATERIAL_SYMBOLS_WIFI_1_BAR;
         Label(row, &font_material_symbols_30_4, signal, LV_ALIGN_LEFT_MID, 8, 0, kAccent);
         auto* name = Label(row, font_, network.ssid.c_str(), LV_ALIGN_LEFT_MID, 45, 0);
-        ClipLabel(name, kContentWidth - (network.enterprise ? 162 : 110));
-        if (network.enterprise) {
-            Label(row, font_, "企业", LV_ALIGN_RIGHT_MID, -48, 0, kMuted);
+        const bool show_saved = network.saved && network.ssid != connected;
+        const char* tag = network.enterprise && show_saved ? "企业·已存"
+                          : network.enterprise             ? "企业"
+                          : show_saved                     ? "已存"
+                                                           : nullptr;
+        ClipLabel(name, kContentWidth - (tag ? (network.enterprise && show_saved ? 202 : 162) : 110));
+        if (tag) {
+            auto* badge = Label(row, font_, tag, LV_ALIGN_RIGHT_MID, -48, 0,
+                                show_saved ? kAccent : kMuted);
+            if (show_saved) {
+                lv_obj_set_style_bg_color(badge, lv_color_hex(0xe7f0ff), 0);
+                lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
+                lv_obj_set_style_radius(badge, LV_RADIUS_CIRCLE, 0);
+                lv_obj_set_style_pad_ver(badge, 2, 0);
+                lv_obj_set_style_pad_hor(badge, 7, 0);
+            }
         }
         const auto* icon = network.ssid == connected ? MATERIAL_SYMBOLS_CHECK :
                            network.secured ? MATERIAL_SYMBOLS_LOCK : MATERIAL_SYMBOLS_LOCK_OPEN;
@@ -409,19 +427,40 @@ void BadgeSettings::RefreshWiFiList(const BadgeConnectivity::Status& status) {
         lv_obj_add_event_cb(row, [](lv_event_t* event) {
             auto* self = static_cast<BadgeSettings*>(lv_event_get_user_data(event));
             const auto index = lv_obj_get_index(lv_event_get_current_target_obj(event));
-            self->SelectNetwork(self->visible_networks_.at(index));
+            self->SelectNetwork(self->visible_networks_.at(index), false);
         }, LV_EVENT_CLICKED, this);
+        lv_obj_add_event_cb(row, [](lv_event_t* event) {
+            auto* self = static_cast<BadgeSettings*>(lv_event_get_user_data(event));
+            const auto index = lv_obj_get_index(lv_event_get_current_target_obj(event));
+            if (auto* indev = lv_indev_active()) {
+                lv_indev_wait_release(indev);
+            }
+            self->SelectNetwork(self->visible_networks_.at(index), true);
+        }, LV_EVENT_LONG_PRESSED, this);
     }
 }
 
-void BadgeSettings::SelectNetwork(const BadgeConnectivity::Network& network) {
+void BadgeSettings::SelectNetwork(const BadgeConnectivity::Network& network, bool force_prompt) {
     if (!network.supported) {
         Application::GetInstance().Schedule([] {
             Board::GetInstance().GetDisplay()->ShowNotification("此网络认证方式暂不可用", 3000);
         });
-    } else if (network.ssid == connected_ssid_) {
         return;
-    } else if (network.enterprise) {
+    }
+    if (!force_prompt && network.ssid == connected_ssid_) {
+        return;
+    }
+    const auto status = connectivity_->GetStatus();
+    const bool previous_failed = !status.wifi_setup.connecting && !status.wifi_setup.connected &&
+                                 status.wifi_setup.network == network.ssid &&
+                                 !status.wifi_setup.error.empty();
+    if (!force_prompt && !previous_failed && network.saved &&
+        connectivity_->ConnectSavedWifi(network.ssid.c_str(), network.enterprise, network.channel,
+                                        &network.bssid)) {
+        Refresh();
+        return;
+    }
+    if (network.enterprise) {
         selected_ssid_ = network.ssid;
         Open(Page::EnterpriseWiFi);
     } else if (network.secured) {

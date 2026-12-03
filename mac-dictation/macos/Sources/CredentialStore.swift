@@ -10,11 +10,17 @@ actor CredentialStore {
     private let service: String
     private let legacyDevice: String?
     private let account = "credentials"
+    private let fileURL: URL
     private var loaded: Result<Values, Error>?
 
     init(service: String = "com.local.xiaozhi.macbridge", legacyDevice: String?) {
         self.service = service
         self.legacyDevice = legacyDevice
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        self.fileURL = base
+            .appendingPathComponent("XiaozhiMac", isDirectory: true)
+            .appendingPathComponent("credentials.json")
     }
 
     func load() throws -> Values {
@@ -29,7 +35,6 @@ actor CredentialStore {
         var values = try load()
         values.deepseek = key
         try save(values)
-        if key == nil { removeLegacy("deepseek") }
     }
 
     func pairingKey(for device: String) throws -> Data {
@@ -46,22 +51,28 @@ actor CredentialStore {
     }
 
     private func readOrMigrate() throws -> Values {
-        if let data = try read(account) {
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            let data = try Data(contentsOf: fileURL)
             return try JSONDecoder().decode(Values.self, from: data)
         }
+        // Silently migrate from legacy Keychain only if accessible without prompting.
+        if let data = withoutKeychainPrompts({ try? read(account) }),
+           let values = try? JSONDecoder().decode(Values.self, from: data) {
+            try? save(values)
+            return values
+        }
         var values = Values()
-        values.deepseek = try read("deepseek").flatMap { String(data: $0, encoding: .utf8) }
+        if let keyData = withoutKeychainPrompts({ try? read("deepseek") }),
+           let key = String(data: keyData, encoding: .utf8) {
+            values.deepseek = key
+        }
         if let legacyDevice,
            let key = withoutKeychainPrompts({ try? read("wifi.\(legacyDevice)") }),
            key.count == 32 {
             values.wifi[legacyDevice] = key
         }
         if values != Values() {
-            try save(values)
-            guard let data = try read(account), try JSONDecoder().decode(Values.self, from: data) == values
-            else { throw BridgeError.message("钥匙串迁移校验失败") }
-            if values.deepseek != nil { removeLegacy("deepseek") }
-            if let legacyDevice, values.wifi[legacyDevice] != nil { removeLegacy("wifi.\(legacyDevice)") }
+            try? save(values)
         }
         return values
     }
@@ -81,23 +92,13 @@ actor CredentialStore {
 
     private func save(_ values: Values) throws {
         let data = try JSONEncoder().encode(values)
-        var item = query(account)
-        let update = [kSecValueData as String: data]
-        var status = SecItemUpdate(item as CFDictionary, update as CFDictionary)
-        if status == errSecItemNotFound {
-            item[kSecValueData as String] = data
-            item[kSecAttrLabel as String] = "小智 Mac 助手凭据"
-            status = SecItemAdd(item as CFDictionary, nil)
-            if status == errSecDuplicateItem {
-                throw BridgeError.message("钥匙串凭据已由另一个小智实例创建，请重新打开应用")
-            }
-        }
-        guard status == errSecSuccess else { throw BridgeError.message("钥匙串保存失败（\(status)）") }
+        let directory = fileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+        try data.write(to: fileURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
         loaded = .success(values)
-    }
-
-    private func removeLegacy(_ account: String) {
-        _ = withoutKeychainPrompts { SecItemDelete(query(account) as CFDictionary) }
     }
 
     // The old items use the file-based Keychain, which ignores LAContext's interaction setting.

@@ -65,8 +65,8 @@ struct SilenceDetector {
             noiseFloor = 0.92 * noiseFloor + 0.08 * rms
         }
 
-        // One packet carries 60 ms of audio.
-        return (heardSpeech && quietFrames >= 11) || frameCount >= 750
+        // One packet carries 60 ms of audio; stop after ~0.8 s of trailing silence.
+        return (heardSpeech && quietFrames >= 13) || frameCount >= 750
     }
 }
 
@@ -156,13 +156,15 @@ final class SpeechCapture {
     }
 
     static func cleanTranscript(_ raw: String) -> String {
-        let text = raw
+        var text = raw
             .replacingOccurrences(of: #"\s+([，。？！、；：,.!?;:])"#, with: "$1",
                                   options: .regularExpression)
             .replacingOccurrences(of: #"(?<=[，。、；：！？]) +(?=\p{Han})"#, with: "",
                                   options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let last = text.last else { return "" }
-        return "。？！…?!.".contains(last) ? text : text + "。"
+        while let last = text.last, "，。？！、；：…,.!?;:".contains(last) {
+            text.removeLast()
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

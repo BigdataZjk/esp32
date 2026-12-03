@@ -165,7 +165,18 @@ public:
         DisplayLockGuard lock(this);
 #if CONFIG_WAVESHARE_1_75C_MAC_BRIDGE
         const std::lock_guard transfer_lock(panel_mutex_);
+        brightness_ = brightness;
+        dimmed_ = false;
 #endif
+        WriteBrightnessLocked(brightness);
+    }
+
+    void ApplyDimBrightness(uint8_t brightness) {
+        const std::lock_guard transfer_lock(panel_mutex_);
+        WriteBrightnessLocked(brightness);
+    }
+
+    void WriteBrightnessLocked(uint8_t brightness) {
         const uint8_t value = 255 * brightness / 100;
         constexpr int command = (LCD_OPCODE_WRITE_CMD << 24) | (0x51 << 8);
         esp_lcd_panel_io_tx_param(panel_io_, command, &value, sizeof(value));
@@ -380,10 +391,12 @@ public:
 
     void SetupDashboard(i2c_master_bus_handle_t bus, BadgeConnectivity& connectivity,
                         std::function<void()> power_off,
-                        std::function<void(bool)> on_screen) {
+                        std::function<void(bool)> on_screen,
+                        std::function<bool()> keep_awake) {
         DisplayLockGuard lock(this);
         connectivity_ = &connectivity;
         screen_changed_ = std::move(on_screen);
+        keep_awake_ = std::move(keep_awake);
 #if CONFIG_PM_ENABLE
         esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "badge_swipe", &motion_lock_);
 #endif
@@ -426,15 +439,40 @@ public:
         lvgl_port_stop();
         lv_tick_set_cb([]() { return static_cast<uint32_t>(esp_timer_get_time() / 1000); });
         lv_timer_enable(true);
-        constexpr uint32_t kMotionRefreshMs = 16;
+        constexpr uint32_t kMotionRefreshMs = 14;
         lv_timer_set_period(lv_display_get_refr_timer(display_), kMotionRefreshMs);
-        lv_timer_set_period(lv_anim_get_timer(), 10);
+        lv_timer_set_period(lv_anim_get_timer(), 8);
         lv_display_trigger_activity(display_);
         screen_timeout_ = lv_timer_create([](lv_timer_t* timer) {
             auto* self = static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(timer));
-            if (self->screen_on_ && !self->IsDictating() &&
-                lv_display_get_inactive_time(self->display_) >= 30000) {
+            if (!self->screen_on_) {
+                return;
+            }
+            if (self->slide_ == Slide::None && self->motion_boosted_ &&
+                esp_timer_get_time() >= self->touch_boost_until_us_) {
+                self->SetMotionBoost(false);
+            }
+            if (self->IsDictating() || (self->keep_awake_ && self->keep_awake_())) {
+                if (self->dimmed_) {
+                    self->dimmed_ = false;
+                    self->ApplyDimBrightness(self->brightness_);
+                }
+                lv_display_trigger_activity(self->display_);
+                return;
+            }
+            const uint32_t inactive_ms = lv_display_get_inactive_time(self->display_);
+            if (inactive_ms >= 90000) {
+                self->dimmed_ = false;
                 self->SetPanelEnabled(false);
+            } else if (inactive_ms >= 30000) {
+                if (!self->dimmed_) {
+                    self->dimmed_ = true;
+                    const uint8_t target = std::min<uint8_t>(self->brightness_, 15);
+                    self->ApplyDimBrightness(target);
+                }
+            } else if (self->dimmed_) {
+                self->dimmed_ = false;
+                self->ApplyDimBrightness(self->brightness_);
             }
         }, 250, this);
         backdrop_.SetScreenOn(screen_on_);
@@ -448,7 +486,7 @@ public:
         DisplayLockGuard lock(this);
         touch_ = touch;
         touch_read_ = lv_indev_get_read_cb(touch);
-        lv_timer_set_period(lv_indev_get_read_timer(touch), 10);
+        lv_timer_set_period(lv_indev_get_read_timer(touch), 8);
         lv_indev_set_user_data(touch, this);
         lv_indev_set_long_press_time(touch, 320);
         lv_indev_set_read_cb(touch, [](lv_indev_t* input, lv_indev_data_t* data) {
@@ -577,6 +615,10 @@ public:
     void NoteActivity() {
         DisplayLockGuard lock(this);
         if (screen_on_) {
+            if (dimmed_) {
+                dimmed_ = false;
+                ApplyDimBrightness(brightness_);
+            }
             lv_display_trigger_activity(display_);
         }
     }
@@ -639,11 +681,19 @@ private:
         SetupAssistantFace(container_);
         assistant_hint_ = lv_label_create(assistant);
         lv_obj_set_style_text_font(assistant_hint_, font, 0);
-        lv_obj_set_style_text_color(assistant_hint_, lv_color_hex(BadgeTheme::kMuted), 0);
+        lv_obj_set_style_text_color(assistant_hint_, lv_color_hex(BadgeTheme::kBlue), 0);
         lv_obj_set_style_text_align(assistant_hint_, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_width(assistant_hint_, 258);
+        lv_obj_set_width(assistant_hint_, LV_SIZE_CONTENT);
+        lv_obj_set_style_max_width(assistant_hint_, 258, 0);
+        lv_obj_set_style_bg_color(assistant_hint_, lv_color_hex(0xeaf1ff), 0);
+        lv_obj_set_style_bg_opa(assistant_hint_, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(assistant_hint_, lv_color_hex(0xd3e1f7), 0);
+        lv_obj_set_style_border_width(assistant_hint_, 1, 0);
+        lv_obj_set_style_radius(assistant_hint_, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_pad_ver(assistant_hint_, 6, 0);
+        lv_obj_set_style_pad_hor(assistant_hint_, 18, 0);
         SetAssistantHint("按住说话");
-        lv_obj_align(assistant_hint_, LV_ALIGN_TOP_MID, 0, 353);
+        lv_obj_align(assistant_hint_, LV_ALIGN_TOP_MID, 0, 348);
         auto* top_layer = lv_display_get_layer_top(display_);
         settings_handle_ = Indicator(top_layer, 0, 46, 29, 3, kNavigationTrack);
         page_dots_[0] = Indicator(top_layer, -13, 400, 20, 5, BadgeTheme::kBlue);
@@ -672,8 +722,12 @@ private:
         lv_obj_set_style_bg_color(assistant_face_, lv_color_hex(BadgeTheme::kSurface), 0);
         lv_obj_set_style_bg_grad_color(assistant_face_, lv_color_hex(0xd8e4ff), 0);
         lv_obj_set_style_bg_grad_dir(assistant_face_, LV_GRAD_DIR_VER, 0);
-        lv_obj_set_style_border_color(assistant_face_, lv_color_hex(0xb7c8eb), 0);
+        lv_obj_set_style_border_color(assistant_face_, lv_color_hex(0xc4d5f2), 0);
         lv_obj_set_style_border_width(assistant_face_, 1, 0);
+        lv_obj_set_style_shadow_width(assistant_face_, 16, 0);
+        lv_obj_set_style_shadow_ofs_y(assistant_face_, 5, 0);
+        lv_obj_set_style_shadow_color(assistant_face_, lv_color_hex(0x95aed9), 0);
+        lv_obj_set_style_shadow_opa(assistant_face_, LV_OPA_30, 0);
         lv_obj_set_style_border_color(assistant_face_, lv_color_hex(BadgeTheme::kViolet),
                                        LV_STATE_PRESSED);
 
@@ -1101,7 +1155,17 @@ private:
                 PaintStatusOverlay(output, x, x + count - 1, y + row);
                 PaintNavigation(output, x, x + count - 1, y + row, progress);
             }
-            lv_draw_sw_rgb565_swap(strip, bytes / sizeof(uint16_t));
+            const size_t pixels = bytes / sizeof(uint16_t);
+            auto* words = reinterpret_cast<uint32_t*>(strip);
+            const size_t pairs = pixels / 2;
+            for (size_t i = 0; i < pairs; ++i) {
+                const uint32_t v = words[i];
+                words[i] = ((v & 0x00ff00ffu) << 8) | ((v & 0xff00ff00u) >> 8);
+            }
+            if (pixels & 1) {
+                auto* tail = reinterpret_cast<uint16_t*>(strip) + pixels - 1;
+                *tail = static_cast<uint16_t>((*tail << 8) | (*tail >> 8));
+            }
             // The next address-window command drains the previous alternating strip's DMA.
             const auto result = esp_lcd_panel_draw_bitmap(panel_, x, y, right, y + rows, strip);
             if (result != ESP_OK) {
@@ -1503,6 +1567,15 @@ private:
             data.state = LV_INDEV_STATE_RELEASED;
             return;
         }
+        if (pressed) {
+            if (dimmed_) {
+                dimmed_ = false;
+                ApplyDimBrightness(brightness_);
+                lv_display_trigger_activity(display_);
+            }
+            touch_boost_until_us_ = esp_timer_get_time() + 500000;
+            SetMotionBoost(true);
+        }
         if (!pressed) {
             if (swipe_ == Swipe::Dragging) {
                 SettleSlide();
@@ -1623,8 +1696,12 @@ private:
         lv_obj_set_style_radius(reply_card_, 20, 0);
         lv_obj_set_style_bg_color(reply_card_, lv_color_hex(BadgeTheme::kSurface), 0);
         lv_obj_set_style_bg_opa(reply_card_, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_color(reply_card_, lv_color_hex(BadgeTheme::kDivider), 0);
+        lv_obj_set_style_border_color(reply_card_, lv_color_hex(0xd5e2f6), 0);
         lv_obj_set_style_border_width(reply_card_, 1, 0);
+        lv_obj_set_style_shadow_width(reply_card_, 14, 0);
+        lv_obj_set_style_shadow_ofs_y(reply_card_, 4, 0);
+        lv_obj_set_style_shadow_color(reply_card_, lv_color_hex(0x9bb3dc), 0);
+        lv_obj_set_style_shadow_opa(reply_card_, LV_OPA_30, 0);
         lv_obj_remove_flag(reply_card_, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_align(reply_card_, LV_ALIGN_CENTER, 0, 32);
 
@@ -1764,12 +1841,34 @@ private:
             return;
         }
         CancelSlide();
-        const auto result = esp_lcd_panel_disp_on_off(panel_, enabled);
+        constexpr int kSleepInCmd = (LCD_OPCODE_WRITE_CMD << 24) | (0x10 << 8);
+        constexpr int kSleepOutCmd = (LCD_OPCODE_WRITE_CMD << 24) | (0x11 << 8);
+        esp_err_t result = ESP_OK;
+        {
+            const std::lock_guard transfer_lock(panel_mutex_);
+            if (enabled) {
+                result = esp_lcd_panel_io_tx_param(panel_io_, kSleepOutCmd, nullptr, 0);
+                if (result == ESP_OK) {
+                    vTaskDelay(pdMS_TO_TICKS(120));
+                    result = esp_lcd_panel_disp_on_off(panel_, true);
+                    if (result == ESP_OK) {
+                        WriteBrightnessLocked(brightness_);
+                    }
+                }
+            } else {
+                result = esp_lcd_panel_disp_on_off(panel_, false);
+                if (result == ESP_OK) {
+                    esp_lcd_panel_io_tx_param(panel_io_, kSleepInCmd, nullptr, 0);
+                    vTaskDelay(pdMS_TO_TICKS(5));
+                }
+            }
+        }
         if (result != ESP_OK) {
             ESP_LOGW(TAG, "Could not change panel state: %s", esp_err_to_name(result));
             return;
         }
         screen_on_ = enabled;
+        dimmed_ = false;
         if (enabled) {
             screen_changed_(true);
         }
@@ -1803,6 +1902,9 @@ private:
             listening_.SetVisible(false);
             lv_obj_add_flag(toast_, LV_OBJ_FLAG_HIDDEN);
             lv_timer_pause(toast_timer_);
+            if (reply_timer_) {
+                lv_timer_pause(reply_timer_);
+            }
             lv_timer_pause(screen_timeout_);
             if (page_cache_timer_) {
                 lv_timer_pause(page_cache_timer_);
@@ -1892,8 +1994,12 @@ private:
     int64_t last_wake_tap_us_ = 0;
     bool wake_touch_moved_ = false;
     bool screen_on_ = true;
+    bool dimmed_ = false;
+    uint8_t brightness_ = 100;
+    int64_t touch_boost_until_us_ = 0;
     lv_timer_t* screen_timeout_ = nullptr;
     std::function<void(bool)> screen_changed_;
+    std::function<bool()> keep_awake_;
 #endif
 };
 
@@ -1921,8 +2027,11 @@ public:
 
     void SetClocksSuspended(bool suspended) {
         if (suspended) {
-            if (input_enabled() || output_enabled()) {
-                return;
+            if (input_enabled()) {
+                EnableInput(false);
+            }
+            if (output_enabled()) {
+                EnableOutput(false);
             }
             resume_rx_ = StopClock(rx_handle_);
             resume_tx_ = StopClock(tx_handle_);
@@ -1963,7 +2072,9 @@ private:
     MacBridge* bridge_ = nullptr;
     uint32_t power_talk_session_ = 0;
     uint32_t touch_talk_session_ = 0;
+    uint32_t boot_dictation_session_ = 0;
     std::atomic<bool> suspended_{false};
+    std::atomic<bool> usb_powered_{false};
     esp_pm_lock_handle_t awake_lock_ = nullptr;
 
     void SetAssistantPressed(bool pressed, uint32_t& session) {
@@ -2016,8 +2127,10 @@ private:
                 listening = true;
                 app.Schedule([this] { SetAssistantPressed(true, power_talk_session_); });
             }
+            const bool usb_powered = pmic_->UsbPowered();
+            usb_powered_.store(usb_powered, std::memory_order_relaxed);
             if (awake_lock_) {
-                const bool stay_awake = !suspended_ || pressed_at || pmic_->UsbPowered();
+                const bool stay_awake = !suspended_ || pressed_at || usb_powered;
                 if (stay_awake != sleep_locked) {
                     if (stay_awake) {
                         esp_pm_lock_acquire(awake_lock_);
@@ -2027,7 +2140,9 @@ private:
                     sleep_locked = stay_awake;
                 }
             }
-            const int poll_ms = pressed_at || display_->ScreenOn() ? 20 : 50;
+            const int poll_ms = pressed_at || display_->ScreenOn() ? 20
+                                : suspended_                        ? 400
+                                                                    : 100;
             vTaskDelay(pdMS_TO_TICKS(poll_ms));
         }
     }
@@ -2119,7 +2234,7 @@ private:
         io_config.cs_gpio_num = EXAMPLE_PIN_NUM_LCD_CS;
         io_config.dc_gpio_num = GPIO_NUM_NC;
         io_config.spi_mode = 0;
-        io_config.pclk_hz = 40 * 1000 * 1000;
+        io_config.pclk_hz = 80 * 1000 * 1000;
         io_config.trans_queue_depth = 10;
         io_config.lcd_cmd_bits = 32;
         io_config.lcd_param_bits = 8;
@@ -2231,7 +2346,7 @@ public:
         }
         const esp_pm_config_t power = {
             .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
-            .min_freq_mhz = 80,
+            .min_freq_mhz = 40,
             .light_sleep_enable = can_sleep,
         };
         const auto pm_result = esp_pm_configure(&power);
@@ -2257,9 +2372,13 @@ public:
             },
             connectivity_);
         bridge_ = protocol.get();
-        display_->SetupDashboard(i2c_bus_, connectivity_, [this] { PowerOff(); }, [this](bool on) {
-            Application::GetInstance().Schedule([this, on] { bridge_->SetScreenOn(on); });
-        });
+        usb_powered_.store(pmic_->UsbPowered(), std::memory_order_relaxed);
+        display_->SetupDashboard(
+            i2c_bus_, connectivity_, [this] { PowerOff(); },
+            [this](bool on) {
+                Application::GetInstance().Schedule([this, on] { bridge_->SetScreenOn(on); });
+            },
+            [this] { return usb_powered_.load(std::memory_order_relaxed); });
         display_->EnableAssistantTouch([this](CustomLcdDisplay::AssistantTouch action) {
             Application::GetInstance().Schedule([this, action] {
                 using Touch = CustomLcdDisplay::AssistantTouch;
@@ -2270,10 +2389,16 @@ public:
                 }
             });
         });
-        boot_button_.emplace(BOOT_BUTTON_GPIO).OnPressDown([this] {
+        auto& boot = boot_button_.emplace(BOOT_BUTTON_GPIO);
+        boot.OnPressDown([this] {
             Application::GetInstance().Schedule([this] {
-                bridge_->Begin(MacBridge::Mode::Dictation);
+                boot_dictation_session_ = bridge_->Begin(MacBridge::Mode::Dictation);
                 display_->NoteActivity();
+            });
+        });
+        boot.OnPressUp([this] {
+            Application::GetInstance().Schedule([this] {
+                bridge_->ReleaseDictation(boot_dictation_session_);
             });
         });
         const auto task = xTaskCreate([](void* arg) {

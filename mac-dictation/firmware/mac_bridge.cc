@@ -44,7 +44,7 @@ constexpr uint32_t kSpeakerCreditStep = 3;
 static_assert(kSpeakerPrime < kSpeakerWindow && kSpeakerWindow <= MAX_DECODE_PACKETS_IN_QUEUE);
 constexpr uint64_t kActivePollUs = 10000;
 constexpr uint64_t kStandbyPollUs = 50000;
-constexpr int64_t kSuspendDelayUs = 180 * 1000000LL;
+constexpr int64_t kSuspendDelayUs = 30 * 1000000LL;
 
 const char* Field(const cJSON* root, const char* key) {
     const auto* value = cJSON_GetObjectItemCaseSensitive(root, key);
@@ -120,6 +120,9 @@ uint32_t MacBridge::Begin(Mode mode) {
     }
     mode_ = mode;
     capture_started_us_ = esp_timer_get_time();
+    dictation_button_down_ = mode == Mode::Dictation;
+    dictation_hold_ = false;
+    dictation_hold_sent_ = false;
     last_first_frame_ms_ = -1;
     if (++session_ == 0) {
         ++session_;
@@ -178,7 +181,7 @@ void MacBridge::SetSuspended(bool suspended) {
     suspended_ = suspended;
     if (suspended) {
         esp_timer_stop(timer_);
-        for (Link link : {Link::USB, Link::WiFi, Link::Phone}) {
+        for (Link link : {Link::USB, Link::WiFi}) {
             Disconnect(link);
         }
         wifi_.SetSuspended(true);
@@ -203,6 +206,18 @@ void MacBridge::ReleaseAssistant(uint32_t session) {
         (phase_ == Phase::Recording || phase_ == Phase::Starting)) {
         // Let the encoder deliver the last 60 ms Opus frame after release.
         release_us_ = esp_timer_get_time() + 120000;
+    }
+}
+
+void MacBridge::ReleaseDictation(uint32_t session) {
+    if (session != 0 && session == session_ && mode_ == Mode::Dictation) {
+        dictation_button_down_ = false;
+        const bool was_held =
+            dictation_hold_ || (esp_timer_get_time() - capture_started_us_ >= 300000);
+        if (was_held && (phase_ == Phase::Recording || phase_ == Phase::Starting)) {
+            dictation_hold_ = true;
+            release_us_ = esp_timer_get_time() + 120000;
+        }
     }
 }
 
@@ -521,8 +536,7 @@ void MacBridge::ReceiveControl(Link link, uint32_t session, const cJSON* root) {
                           balance_.MatchesKey(Field(root, "key_fingerprint")) ? "true" : "false");
             SendControl(link, reply, 0);
         } else if (type == "dashboard" && screen_on_ && link == Link::Phone && GetPeer(link).host) {
-            const bool board_fetches_balance = balance_.HasKey() && connectivity_.WifiConnected();
-            balance_.AcceptDashboard(root, !board_fetches_balance);
+            balance_.AcceptDashboard(root, true);
         } else if (type == "clock_sync" && GetPeer(link).host) {
             SyncClock(link, root);
         } else if (type == "deepseek_key" && GetPeer(link).host) {
@@ -575,7 +589,9 @@ void MacBridge::ReceiveControl(Link link, uint32_t session, const cJSON* root) {
     if (type == "cancel") {
         Finish(Field(root, "message"));
     } else if (type == "stop_capture" && mode_ == Mode::Dictation && phase_ == Phase::Recording) {
-        Application::GetInstance().StopListening();
+        if (!dictation_hold_ && !dictation_button_down_) {
+            Application::GetInstance().StopListening();
+        }
     } else if (type == "done" && phase_ == Phase::Waiting) {
         Finish(Field(root, "message"));
     } else if (type == "stt" && mode_ == Mode::Assistant && phase_ == Phase::Waiting) {
@@ -867,6 +883,15 @@ void MacBridge::ProcessPending() {
     auto& app = Application::GetInstance();
     const int64_t now = esp_timer_get_time();
     FlushCapture(now);
+    if (mode_ == Mode::Dictation && (phase_ == Phase::Starting || phase_ == Phase::Recording)) {
+        if (dictation_button_down_ && !dictation_hold_ && now - capture_started_us_ >= 300000) {
+            dictation_hold_ = true;
+        }
+        if (dictation_hold_ && capture_sent_ && !dictation_hold_sent_ &&
+            SendControl(R"({"type":"capture_hold"})", session_)) {
+            dictation_hold_sent_ = true;
+        }
+    }
     if (phase_ == Phase::Playing && now >= deadline_us_) {
         ESP_LOGW(kTag, "Playback ended without a stop frame");
         DrainPlayback(now);
@@ -973,6 +998,9 @@ void MacBridge::Finish(const char* notice, bool notify_peer) {
     waiting_for_wifi_ = false;
     capture_sent_ = false;
     capture_end_sent_ = false;
+    dictation_button_down_ = false;
+    dictation_hold_ = false;
+    dictation_hold_sent_ = false;
     pending_frame_size_ = 0;
     if (pending_audio_) {
         xMessageBufferReset(pending_audio_);

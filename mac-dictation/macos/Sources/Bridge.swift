@@ -25,6 +25,7 @@ final class Bridge: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var lastAudio: TimeInterval?
         var lastSpeech: TimeInterval?
         var stopRequested = false
+        var holdToTalk = false
         var ended = false
         var speakerReady = false
         var silence = SilenceDetector()
@@ -287,6 +288,10 @@ final class Bridge: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let name = message["mode"] as? String, let mode = Mode(rawValue: name) {
                 begin(frame.session, mode: mode, link: link)
             }
+        case "capture_hold":
+            if let active, active.link == link, active.id == frame.session {
+                active.holdToTalk = true
+            }
         case "capture_end":
             if let active, active.link == link, active.id == frame.session, !active.ended {
                 active.ended = true
@@ -355,7 +360,7 @@ final class Bridge: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if active.mode == .dictation {
                 let stop = active.silence.ingest(samples)
                 if active.silence.quietFrames == 0 { active.lastSpeech = now }
-                if stop { stopDictation(active) }
+                if stop && !active.holdToTalk { stopDictation(active) }
             }
         } catch {
             discardCapture(notify: true, message: error.localizedDescription)
@@ -370,7 +375,8 @@ final class Bridge: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 discardCapture(notify: true, message: message)
                 return false
             }
-            if !capture.stopRequested, !capture.silence.heardSpeech, now - capture.start >= 4 {
+            if !capture.stopRequested, !capture.holdToTalk, !capture.silence.heardSpeech,
+               now - capture.start >= 4 {
                 stopDictation(capture)
             }
         } else if now - capture.start >= 2.5 {

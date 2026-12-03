@@ -44,6 +44,8 @@ constexpr char kTag[] = "BadgeConnectivity";
 constexpr int64_t kConnectTimeoutUs = 15000000;
 constexpr int64_t kEnterpriseTimeoutUs = 37000000;
 constexpr int64_t kRetryDelayUs = 5000000;
+constexpr int64_t kSuspendedRetryDelayUs = 60000000;
+constexpr uint16_t kWifiListenInterval = 10;
 constexpr uint16_t kNoConnection = BLE_HS_CONN_HANDLE_NONE;
 constexpr uint32_t kPinNotChecked = UINT32_MAX;
 constexpr char kEnterpriseNamespace[] = "badge_eap";
@@ -53,11 +55,31 @@ constexpr int64_t kMaxEnterpriseTime = 4102444800;
 std::atomic<uint32_t> enterprise_pin_flags{kPinNotChecked};
 std::atomic<bool> enterprise_leaf_pin{false};
 std::atomic<bool> ble_enabled{false};
+std::atomic<bool> ble_low_power{false};
 std::atomic<bool> ble_synced{false};
 std::atomic<uint16_t> ble_connection{kNoConnection};
 uint8_t ble_address_type;
 
 void Advertise();
+
+void UpdateBleConnParams(uint16_t conn_handle, bool low_power) {
+    if (conn_handle == kNoConnection) {
+        return;
+    }
+    ble_gap_upd_params params = {};
+    if (low_power) {
+        params.itvl_min = 60;   // 75 ms
+        params.itvl_max = 120;  // 150 ms
+        params.latency = 4;
+        params.supervision_timeout = 500;  // 5 s
+    } else {
+        params.itvl_min = 12;   // 15 ms
+        params.itvl_max = 24;   // 30 ms
+        params.latency = 0;
+        params.supervision_timeout = 400;  // 4 s
+    }
+    ble_gap_update_params(conn_handle, &params);
+}
 
 int BleEvent(ble_gap_event* event, void*) {
     const int phone_result = BadgePhone::HandleEvent(*event);
@@ -67,6 +89,8 @@ int BleEvent(ble_gap_event* event, void*) {
                 ble_connection = event->connect.conn_handle;
                 if (!ble_enabled) {
                     ble_gap_terminate(ble_connection, BLE_ERR_REM_USER_CONN_TERM);
+                } else {
+                    UpdateBleConnParams(ble_connection, ble_low_power);
                 }
             } else {
                 Advertise();
@@ -104,6 +128,13 @@ void Advertise() {
     ble_gap_adv_params params = {};
     params.conn_mode = BLE_GAP_CONN_MODE_UND;
     params.disc_mode = BLE_GAP_DISC_MODE_GEN;
+    if (ble_low_power) {
+        params.itvl_min = 800;   // 500 ms
+        params.itvl_max = 1200;  // 750 ms
+    } else {
+        params.itvl_min = 160;   // 100 ms
+        params.itvl_max = 240;   // 150 ms
+    }
     if (ble_gap_adv_set_fields(&fields) == 0 && ble_gap_adv_rsp_set_fields(&response) == 0) {
         ble_gap_adv_start(ble_address_type, nullptr, BLE_HS_FOREVER, &params, BleEvent, nullptr);
     }
@@ -155,25 +186,6 @@ void SetBleAdvertising(bool enabled) {
             ble_gap_terminate(connection, BLE_ERR_REM_USER_CONN_TERM);
         }
     }
-}
-
-bool StopBle() {
-    SetBleAdvertising(false);
-    BadgePhone::SetEnabled(false);
-    if (const int result = nimble_port_stop(); result != 0) {
-        ESP_LOGW(kTag, "Could not stop NimBLE host: %d", result);
-        BadgePhone::SetEnabled(true);
-        return false;
-    }
-    esp_nimble_disable();
-    BadgePhone::Deinitialize();
-    ble_synced = false;
-    ble_connection = kNoConnection;
-    const auto result = nimble_port_deinit();
-    if (result != ESP_OK) {
-        ESP_LOGW(kTag, "Could not deinitialize BLE: %s", esp_err_to_name(result));
-    }
-    return true;
 }
 
 bool EnterpriseAuthMode(wifi_auth_mode_t auth) {
@@ -319,6 +331,79 @@ bool WriteEnterpriseProfile(const char* key, std::string_view ssid,
     return saved;
 }
 
+constexpr char kEnterpriseListKey[] = "ssids";
+constexpr size_t kMaxSavedEnterpriseSsids = 8;
+
+std::optional<StoredEnterpriseProfile> ReadEnterpriseLoginProfile(std::string_view ssid) {
+    auto profile = ReadEnterpriseProfile(EnterpriseProfileKey(ssid).c_str());
+    if (profile && profile->ssid == ssid && !profile->password.empty()) {
+        return profile;
+    }
+    profile = ReadEnterpriseProfile(kPreferredEnterpriseKey);
+    if (profile && profile->ssid == ssid && !profile->password.empty()) {
+        return profile;
+    }
+    return std::nullopt;
+}
+
+std::vector<std::string> LoadEnterpriseSsids() {
+    std::vector<std::string> result;
+    nvs_handle_t handle;
+    if (nvs_open(kEnterpriseNamespace, NVS_READONLY, &handle) == ESP_OK) {
+        size_t size = 0;
+        if (nvs_get_blob(handle, kEnterpriseListKey, nullptr, &size) == ESP_OK && size > 0 &&
+            size <= 1024) {
+            std::string data(size, '\0');
+            if (nvs_get_blob(handle, kEnterpriseListKey, data.data(), &size) == ESP_OK) {
+                CJsonUniquePtr root(
+                    cJSON_ParseWithLengthOpts(data.c_str(), data.size() + 1, nullptr, true));
+                if (cJSON_IsArray(root.get())) {
+                    for (const cJSON* item = root->child; item; item = item->next) {
+                        if (cJSON_IsString(item) && item->valuestring[0]) {
+                            result.emplace_back(item->valuestring);
+                        }
+                    }
+                }
+            }
+        }
+        nvs_close(handle);
+    }
+    if (auto legacy = ReadEnterpriseProfile(kPreferredEnterpriseKey);
+        legacy && !legacy->password.empty() &&
+        std::find(result.begin(), result.end(), legacy->ssid) == result.end()) {
+        result.push_back(std::move(legacy->ssid));
+    }
+    return result;
+}
+
+void RememberEnterpriseSsid(std::string_view ssid) {
+    if (ssid.empty() || ssid.size() > 32) {
+        return;
+    }
+    auto list = LoadEnterpriseSsids();
+    list.erase(std::remove(list.begin(), list.end(), ssid), list.end());
+    list.insert(list.begin(), std::string(ssid));
+    if (list.size() > kMaxSavedEnterpriseSsids) {
+        list.resize(kMaxSavedEnterpriseSsids);
+    }
+    CJsonUniquePtr array(cJSON_CreateArray());
+    if (!array) {
+        return;
+    }
+    for (const auto& name : list) {
+        cJSON_AddItemToArray(array.get(), cJSON_CreateString(name.c_str()));
+    }
+    CJsonStringUniquePtr data(cJSON_PrintUnformatted(array.get()));
+    nvs_handle_t handle;
+    if (!data || nvs_open(kEnterpriseNamespace, NVS_READWRITE, &handle) != ESP_OK) {
+        return;
+    }
+    if (nvs_set_blob(handle, kEnterpriseListKey, data.get(), std::strlen(data.get())) == ESP_OK) {
+        nvs_commit(handle);
+    }
+    nvs_close(handle);
+}
+
 std::optional<BadgeConnectivity::EnterpriseCredentials> ReadEnterpriseTrust(std::string_view ssid) {
     auto profile = ReadEnterpriseProfile(EnterpriseProfileKey(ssid).c_str());
     if (!profile || profile->ssid != ssid) {
@@ -328,18 +413,6 @@ std::optional<BadgeConnectivity::EnterpriseCredentials> ReadEnterpriseTrust(std:
         return std::move(profile->credentials);
     }
     return std::nullopt;
-}
-
-bool ClearPreferredEnterpriseProfile() {
-    nvs_handle_t handle;
-    if (nvs_open(kEnterpriseNamespace, NVS_READWRITE, &handle) != ESP_OK) {
-        return false;
-    }
-    const auto result = nvs_erase_key(handle, kPreferredEnterpriseKey);
-    const bool cleared =
-        result == ESP_ERR_NVS_NOT_FOUND || (result == ESP_OK && nvs_commit(handle) == ESP_OK);
-    nvs_close(handle);
-    return cleared;
 }
 
 #if CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
@@ -532,11 +605,63 @@ bool BadgeConnectivity::ConfigureEnterpriseWifi(const char* ssid, const char* pa
 
 bool BadgeConnectivity::SaveEnterpriseProfile(std::string_view ssid,
                                               const EnterpriseCredentials& credentials) {
-    return WriteEnterpriseProfile(EnterpriseProfileKey(ssid).c_str(), ssid, credentials);
+    const auto key = EnterpriseProfileKey(ssid);
+    if (auto existing = ReadEnterpriseLoginProfile(ssid)) {
+        EnterpriseCredentials merged = credentials;
+        merged.username = existing->credentials.username;
+        return WriteEnterpriseProfile(key.c_str(), ssid, merged, existing->password,
+                                      existing->channel, existing->pinned_rsa);
+    }
+    return WriteEnterpriseProfile(key.c_str(), ssid, credentials);
 }
 
 bool BadgeConnectivity::HasEnterpriseProfile(std::string_view ssid) const {
     return ReadEnterpriseTrust(ssid).has_value();
+}
+
+bool BadgeConnectivity::HasSavedCredentials(std::string_view ssid, bool enterprise) const {
+    if (ssid.empty()) {
+        return false;
+    }
+    if (enterprise) {
+        return ReadEnterpriseLoginProfile(ssid).has_value();
+    }
+    const auto& list = SsidManager::GetInstance().GetSsidList();
+    return std::any_of(list.begin(), list.end(),
+                       [ssid](const auto& item) { return item.ssid == ssid; });
+}
+
+bool BadgeConnectivity::ConnectSavedWifi(const char* ssid, bool enterprise, uint8_t channel,
+                                         const std::array<uint8_t, 6>* bssid) {
+    if (!ssid || !ssid[0]) {
+        return false;
+    }
+    WifiProfile profile;
+    if (enterprise) {
+        auto stored = ReadEnterpriseLoginProfile(ssid);
+        if (!stored) {
+            return false;
+        }
+        profile.ssid = std::move(stored->ssid);
+        profile.password = std::move(stored->password);
+        profile.enterprise = std::move(stored->credentials);
+        profile.channel = channel ? channel : stored->channel;
+        profile.pinned_rsa = stored->pinned_rsa;
+    } else {
+        const auto& list = SsidManager::GetInstance().GetSsidList();
+        const auto found = std::find_if(list.begin(), list.end(),
+                                        [ssid](const auto& item) { return item.ssid == ssid; });
+        if (found == list.end()) {
+            return false;
+        }
+        profile.ssid = found->ssid;
+        profile.password = found->password;
+        profile.channel = channel ? channel : found->channel;
+    }
+    if (bssid) {
+        profile.bssid = *bssid;
+    }
+    return QueueWifi(std::move(profile));
 }
 
 bool BadgeConnectivity::JoinEnterpriseWifi(const char* ssid, const char* username,
@@ -563,6 +688,15 @@ bool BadgeConnectivity::QueueWifi(WifiProfile profile) {
     }
     {
         std::lock_guard lock(mutex_);
+        if (profile.channel == 0) {
+            const auto found = std::find_if(
+                visible_networks_.begin(), visible_networks_.end(),
+                [&profile](const Network& net) { return net.ssid == profile.ssid; });
+            if (found != visible_networks_.end()) {
+                profile.channel = found->channel;
+                profile.bssid = found->bssid;
+            }
+        }
         want_wifi_ = true;
         pending_wifi_ = std::move(profile);
         status_.wifi_setup = PendingWifiSetup(pending_wifi_);
@@ -677,18 +811,27 @@ void BadgeConnectivity::ScanNetworks(Status& status) {
                 for (size_t i = 0; i < count; ++i) {
                     const auto& record = records[i];
                     const std::string ssid(reinterpret_cast<const char*>(record.ssid));
-                    const Network network = {ssid, record.rssi, record.authmode != WIFI_AUTH_OPEN,
-                                             SupportedAuthMode(record.authmode), EnterpriseAuthMode(record.authmode)};
-                    const auto same = std::find_if(visible.begin(), visible.end(), [&ssid](const auto& network) {
-                        return network.ssid == ssid;
-                    });
                     if (ssid.empty()) {
                         continue;
                     }
+                    const bool is_enterprise = EnterpriseAuthMode(record.authmode);
+                    Network network = {ssid,
+                                       record.rssi,
+                                       record.authmode != WIFI_AUTH_OPEN,
+                                       SupportedAuthMode(record.authmode),
+                                       is_enterprise,
+                                       record.primary,
+                                       {},
+                                       HasSavedCredentials(ssid, is_enterprise)};
+                    std::copy_n(record.bssid, network.bssid.size(), network.bssid.begin());
+                    const auto same = std::find_if(visible.begin(), visible.end(), [&ssid](const auto& network) {
+                        return network.ssid == ssid;
+                    });
                     if (same == visible.end()) {
-                        visible.push_back(network);
-                    } else if (!same->supported && network.supported) {
-                        *same = network;
+                        visible.push_back(std::move(network));
+                    } else if ((!same->supported && network.supported) ||
+                               (same->supported == network.supported && network.rssi > same->rssi)) {
+                        *same = std::move(network);
                     }
                 }
             }
@@ -704,32 +847,113 @@ void BadgeConnectivity::ScanNetworks(Status& status) {
     status_.scan_revision = ++status.scan_revision;
 }
 
+BadgeConnectivity::WifiProfile BadgeConnectivity::LoadInitialWifiProfile() {
+    auto& saved_networks = SsidManager::GetInstance();
+    auto load_saved_for_ssid = [&](std::string_view ssid,
+                                   bool prefer_enterprise) -> std::optional<WifiProfile> {
+        if (ssid.empty()) {
+            return std::nullopt;
+        }
+        auto load_enterprise = [&]() -> std::optional<WifiProfile> {
+            if (auto eap = ReadEnterpriseLoginProfile(ssid)) {
+                return WifiProfile{std::move(eap->ssid), std::move(eap->password),
+                                   std::move(eap->credentials), 0, eap->channel, eap->pinned_rsa};
+            }
+            return std::nullopt;
+        };
+        auto load_personal = [&]() -> std::optional<WifiProfile> {
+            for (const auto& network : saved_networks.GetSsidList()) {
+                if (network.ssid == ssid) {
+                    return WifiProfile{network.ssid, network.password, std::nullopt, 0,
+                                       network.channel};
+                }
+            }
+            return std::nullopt;
+        };
+        if (prefer_enterprise) {
+            if (auto profile = load_enterprise()) {
+                return profile;
+            }
+            return load_personal();
+        }
+        if (auto profile = load_personal()) {
+            return profile;
+        }
+        return load_enterprise();
+    };
+
+    Settings badge_settings("badge", false);
+    const auto preferred_ssid = badge_settings.GetString("ssid");
+    const bool preferred_eap = badge_settings.GetBool("ssid_eap", false);
+    if (auto profile = load_saved_for_ssid(preferred_ssid, preferred_eap)) {
+        return std::move(*profile);
+    }
+    if (auto enterprise = ReadEnterpriseProfile(kPreferredEnterpriseKey);
+        enterprise && !enterprise->password.empty()) {
+        return {std::move(enterprise->ssid), std::move(enterprise->password),
+                std::move(enterprise->credentials), 0, enterprise->channel,
+                enterprise->pinned_rsa};
+    }
+    if (const auto& list = saved_networks.GetSsidList(); !list.empty()) {
+        return {list.front().ssid, list.front().password, std::nullopt, 0, list.front().channel};
+    }
+    for (const auto& eap_ssid : LoadEnterpriseSsids()) {
+        if (auto profile = load_saved_for_ssid(eap_ssid, true)) {
+            return std::move(*profile);
+        }
+    }
+    return {};
+}
+
+std::optional<BadgeConnectivity::WifiProfile> BadgeConnectivity::FindVisibleSaved() {
+    std::vector<Network> snapshot;
+    {
+        std::lock_guard lock(mutex_);
+        snapshot = visible_networks_;
+    }
+    auto& saved_networks = SsidManager::GetInstance();
+    for (const auto& net : snapshot) {
+        if (!net.supported) {
+            continue;
+        }
+        if (net.enterprise) {
+            if (auto eap = ReadEnterpriseLoginProfile(net.ssid)) {
+                return WifiProfile{std::move(eap->ssid), std::move(eap->password),
+                                   std::move(eap->credentials), 0,
+                                   net.channel ? net.channel : eap->channel, eap->pinned_rsa,
+                                   net.bssid};
+            }
+        } else {
+            for (const auto& item : saved_networks.GetSsidList()) {
+                if (item.ssid == net.ssid) {
+                    return WifiProfile{item.ssid, item.password, std::nullopt, 0,
+                                       net.channel ? net.channel : item.channel, false, net.bssid};
+                }
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 void BadgeConnectivity::Run() {
     const bool wifi_ready = InitializeWifi();
     if (!wifi_ready) {
         ESP_LOGE(kTag, "Station initialization failed");
     }
     auto& saved_networks = SsidManager::GetInstance();
-    WifiProfile saved;
-    auto enterprise = ReadEnterpriseProfile(kPreferredEnterpriseKey);
-    if (enterprise && !enterprise->password.empty()) {
-        saved = {std::move(enterprise->ssid), std::move(enterprise->password),
-                 std::move(enterprise->credentials), 0, enterprise->channel,
-                 enterprise->pinned_rsa};
-    } else {
-        const auto preferred_ssid = Settings("badge", false).GetString("ssid");
-        for (const auto& network : saved_networks.GetSsidList()) {
-            if (saved.ssid.empty() || network.ssid == preferred_ssid) {
-                saved = {network.ssid, network.password, std::nullopt, 0, network.channel};
-            }
-        }
-    }
+    WifiProfile saved = LoadInitialWifiProfile();
+    auto has_any_saved = [&]() {
+        return !saved.ssid.empty() || !saved_networks.GetSsidList().empty() ||
+               !LoadEnterpriseSsids().empty();
+    };
+
     WifiProfile attempt;
     WifiProfile requested;
     std::string eap_ca;  // ESP-IDF borrows the certificate until EAP is disabled.
     bool manual_attempt = false;
     bool fast_attempt = false;
     bool scan_pending = false;
+    bool auto_scan_needed = false;
     bool station_started = false;
     wifi_ps_type_t wifi_power_save = WIFI_PS_NONE;
     bool wifi_applied = want_wifi_;
@@ -737,7 +961,6 @@ void BadgeConnectivity::Run() {
     bool ble_started = false;
     bool ble_advertising = false;
     bool reconnect_blocked = false;
-    std::array<uint8_t, 6> saved_bssid{};
     int last_battery = -1;
     int64_t connect_started = 0;
     int64_t deadline = 0;
@@ -763,11 +986,13 @@ void BadgeConnectivity::Run() {
         }
         config.sta.scan_method = fast ? WIFI_FAST_SCAN : WIFI_ALL_CHANNEL_SCAN;
         config.sta.channel = fast ? attempt.channel : 0;
-        if (fast && std::any_of(saved_bssid.begin(), saved_bssid.end(), [](uint8_t byte) { return byte != 0; })) {
+        if (fast && std::any_of(attempt.bssid.begin(), attempt.bssid.end(),
+                                [](uint8_t byte) { return byte != 0; })) {
             config.sta.bssid_set = true;
-            std::copy(saved_bssid.begin(), saved_bssid.end(), config.sta.bssid);
+            std::copy(attempt.bssid.begin(), attempt.bssid.end(), config.sta.bssid);
         }
         config.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+        config.sta.listen_interval = kWifiListenInterval;
         config.sta.failure_retry_cnt = fast ? 0 : 1;
         config.sta.threshold.authmode = attempt.enterprise ? WIFI_AUTH_WPA2_ENTERPRISE
                                                            : attempt.password.empty() ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA_PSK;
@@ -813,11 +1038,15 @@ void BadgeConnectivity::Run() {
         current.wifi_channel = 0;
         current.network.clear();
         current.address.clear();
+        const bool station_enabled = wifi_ready && current.wifi_enabled;
         if (wifi_ready) {
-            const bool station_enabled = current.wifi_enabled && !suspended;
-            // Restart the station before replacing a join. STA_START arrives after the
-            // old association and DHCP events have drained from the event loop.
-            if (station_started && (!station_enabled || (new_request && wifi_station_ready_))) {
+            const bool need_restart_for_request =
+                new_request && wifi_station_ready_ &&
+                (wifi_associated_ || wifi_got_ip_ || deadline != 0 || attempt.enterprise ||
+                 requested.enterprise);
+            // Restart the station before replacing an active or enterprise join so old
+            // association, EAP, and DHCP events drain cleanly from the event loop.
+            if (station_started && (!station_enabled || need_restart_for_request)) {
                 wifi_station_ready_ = false;
                 wifi_connected_ = false;
                 wifi_associated_ = false;
@@ -864,7 +1093,9 @@ void BadgeConnectivity::Run() {
                     retry_after = 0;
                 }
                 const auto target_power_save =
-                    standby_ && wifi_got_ip_ && requested.ssid.empty() && !scan_pending
+                    suspended && wifi_got_ip_ && requested.ssid.empty() && !scan_pending
+                        ? WIFI_PS_MAX_MODEM
+                    : standby_ && wifi_got_ip_ && requested.ssid.empty() && !scan_pending
                         ? WIFI_PS_MIN_MODEM
                         : WIFI_PS_NONE;
                 if (target_power_save != wifi_power_save) {
@@ -875,7 +1106,9 @@ void BadgeConnectivity::Run() {
                 }
                 if (!requested.ssid.empty()) {
                     connect_started = esp_timer_get_time();
-                    connect(std::exchange(requested, {}), true, false);
+                    auto next = std::exchange(requested, {});
+                    const bool fast = next.channel >= 1 && next.channel <= 13;
+                    connect(std::move(next), true, fast);
                 }
                 const auto now = esp_timer_get_time();
                 const int tls_alert = badge_eap_peer_alert();
@@ -922,32 +1155,47 @@ void BadgeConnectivity::Run() {
                                      std::max<int64_t>(0, now - associated_at) / 1000,
                                      current.wifi_channel, fast_attempt ? ", known AP first" : "");
                             attempt.channel = current.wifi_channel;
-                            std::copy_n(access_point.bssid, saved_bssid.size(), saved_bssid.begin());
+                            std::copy_n(access_point.bssid, attempt.bssid.size(),
+                                        attempt.bssid.begin());
                             if (manual_attempt) {
                                 current.wifi_setup.connecting = false;
                                 current.wifi_setup.connected = true;
                                 current.wifi_setup.address = current.address;
                                 reconnect_blocked = false;
                             }
+                            const bool switched_network =
+                                attempt.ssid != saved.ssid ||
+                                attempt.enterprise.has_value() != saved.enterprise.has_value();
                             bool persisted = true;
-                            if (!attempt.enterprise && manual_attempt) {
-                                saved_networks.AddSsid(attempt.ssid, attempt.password,
-                                                       attempt.channel);
-                                Settings("badge", true).SetString("ssid", attempt.ssid);
-                                persisted = ClearPreferredEnterpriseProfile();
-                            } else if (!attempt.enterprise && attempt.channel != saved.channel) {
-                                saved_networks.UpdateSsidChannel(attempt.ssid, attempt.channel);
-                            } else if (attempt.enterprise &&
-                                       (manual_attempt || attempt.channel != saved.channel ||
-                                        attempt.pinned_rsa != saved.pinned_rsa)) {
-                                attempt.enterprise->unix_time = std::time(nullptr);
-                                persisted =
-                                    WriteEnterpriseProfile(kPreferredEnterpriseKey, attempt.ssid,
-                                                           *attempt.enterprise, attempt.password,
-                                                           attempt.channel, attempt.pinned_rsa);
-                                if (manual_attempt &&
-                                    !SaveEnterpriseProfile(attempt.ssid, *attempt.enterprise)) {
-                                    ESP_LOGW(kTag, "Could not store enterprise trust profile");
+                            if (!attempt.enterprise) {
+                                if (manual_attempt) {
+                                    saved_networks.AddSsid(attempt.ssid, attempt.password,
+                                                           attempt.channel);
+                                } else if (attempt.channel != saved.channel) {
+                                    saved_networks.UpdateSsidChannel(attempt.ssid, attempt.channel);
+                                }
+                                if (manual_attempt || switched_network) {
+                                    Settings badge_settings("badge", true);
+                                    badge_settings.SetString("ssid", attempt.ssid);
+                                    badge_settings.SetBool("ssid_eap", false);
+                                }
+                            } else {
+                                if (manual_attempt || switched_network ||
+                                    attempt.channel != saved.channel ||
+                                    attempt.pinned_rsa != saved.pinned_rsa) {
+                                    attempt.enterprise->unix_time = std::time(nullptr);
+                                    const auto per_ssid_key = EnterpriseProfileKey(attempt.ssid);
+                                    const bool saved_per_ssid = WriteEnterpriseProfile(
+                                        per_ssid_key.c_str(), attempt.ssid, *attempt.enterprise,
+                                        attempt.password, attempt.channel, attempt.pinned_rsa);
+                                    const bool saved_preferred = WriteEnterpriseProfile(
+                                        kPreferredEnterpriseKey, attempt.ssid, *attempt.enterprise,
+                                        attempt.password, attempt.channel, attempt.pinned_rsa);
+                                    RememberEnterpriseSsid(attempt.ssid);
+                                    Settings badge_settings("badge", true);
+                                    badge_settings.SetString("ssid", attempt.ssid);
+                                    badge_settings.SetBool("ssid_eap", true);
+                                    persisted = saved_per_ssid && saved_preferred;
                                 }
                             }
                             if (!persisted) {
@@ -956,7 +1204,19 @@ void BadgeConnectivity::Run() {
                                 }
                                 ESP_LOGW(kTag, "Could not store preferred Wi-Fi");
                             }
+                            {
+                                std::lock_guard lock(mutex_);
+                                for (auto& net : visible_networks_) {
+                                    if (net.ssid == attempt.ssid &&
+                                        net.enterprise == attempt.enterprise.has_value()) {
+                                        net.saved = true;
+                                        net.channel = attempt.channel;
+                                        net.bssid = attempt.bssid;
+                                    }
+                                }
+                            }
                             saved = std::move(attempt);
+                            auto_scan_needed = false;
                             deadline = retry_after = 0;
                         }
                     }
@@ -970,15 +1230,31 @@ void BadgeConnectivity::Run() {
                                           (reason == WIFI_REASON_802_1X_AUTH_FAILED ||
                                            reason == WIFI_REASON_AUTH_FAIL) &&
                                           badge_eap_tunnel_established();
+                    const bool no_ap = reason == WIFI_REASON_NO_AP_FOUND ||
+                                       reason == WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD;
                     if (current.wifi_error.empty()) {
                         current.wifi_error = ConnectionError(attempt.enterprise.has_value(),
                                                              attempt.pinned_rsa, associated, reason);
                     }
+                    const auto retry_delay = suspended ? kSuspendedRetryDelayUs : kRetryDelayUs;
                     if (fast_attempt && !rejected) {
-                        const bool no_ap = reason == WIFI_REASON_NO_AP_FOUND ||
-                                           reason == WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD;
-                        attempt.pinned_rsa = attempt.pinned_rsa && (associated || no_ap);
-                        connect(std::move(attempt), false, false);
+                        if (!manual_attempt && no_ap) {
+                            esp_wifi_disconnect();
+                            ScanNetworks(current);
+                            if (auto candidate = FindVisibleSaved()) {
+                                connect_started = esp_timer_get_time();
+                                const bool fast = candidate->channel >= 1 && candidate->channel <= 13;
+                                connect(std::move(*candidate), false, fast);
+                            } else {
+                                auto_scan_needed = true;
+                                deadline = 0;
+                                retry_after = esp_timer_get_time() + retry_delay;
+                            }
+                        } else {
+                            attempt.bssid = {};
+                            attempt.pinned_rsa = attempt.pinned_rsa && (associated || no_ap);
+                            connect(std::move(attempt), manual_attempt, false);
+                        }
                     } else {
                         if (manual_attempt) {
                             current.wifi_setup.connecting = false;
@@ -986,19 +1262,33 @@ void BadgeConnectivity::Run() {
                             current.wifi_setup.error = current.wifi_error;
                         } else {
                             reconnect_blocked = rejected;
+                            auto_scan_needed = !rejected;
                         }
                         ESP_LOGW(kTag, "Wi-Fi attempt ended after %lld ms, associated=%d, reason=%d",
                                  (now - connect_started) / 1000, associated, reason);
                         esp_wifi_disconnect();
                         deadline = 0;
-                        retry_after = now + kRetryDelayUs;
+                        retry_after = now + retry_delay;
                     }
                 }
                 wifi_connected_ = current.wifi_connected;
                 if (!current.wifi_connected && !deadline && !reconnect_blocked &&
-                    now >= retry_after && !saved.ssid.empty()) {
-                    connect_started = now;
-                    connect(saved, false, saved.channel >= 1 && saved.channel <= 13);
+                    now >= retry_after && has_any_saved()) {
+                    const auto retry_delay = suspended ? kSuspendedRetryDelayUs : kRetryDelayUs;
+                    if (auto_scan_needed || saved.ssid.empty()) {
+                        ScanNetworks(current);
+                        if (auto candidate = FindVisibleSaved()) {
+                            connect_started = esp_timer_get_time();
+                            const bool fast = candidate->channel >= 1 && candidate->channel <= 13;
+                            connect(std::move(*candidate), false, fast);
+                        } else {
+                            auto_scan_needed = true;
+                            retry_after = esp_timer_get_time() + retry_delay;
+                        }
+                    } else {
+                        connect_started = now;
+                        connect(saved, false, saved.channel >= 1 && saved.channel <= 13);
+                    }
                 } else if (scan_pending && !deadline) {
                     scan_pending = false;
                     ScanNetworks(current);
@@ -1017,20 +1307,30 @@ void BadgeConnectivity::Run() {
             Settings("badge", true).SetBool("wifi", current.wifi_enabled);
             wifi_applied = current.wifi_enabled;
         }
-        const bool enable_ble = current.ble_enabled && !suspended;
-        if (suspended && ble_started) {
-            ble_started = !StopBle();
-            ble_advertising = false;
-            last_battery = -1;
-        } else if (enable_ble != ble_advertising ||
-                   (!ble_started && enable_ble && current.ble_enabled != ble_applied)) {
+        const bool enable_ble = current.ble_enabled;
+        const bool prev_ble_low_power = ble_low_power.exchange(suspended);
+        if (enable_ble != ble_advertising ||
+            (!ble_started && enable_ble && current.ble_enabled != ble_applied)) {
             if (enable_ble && !ble_started) {
+                ble_enabled = true;
                 ble_started = StartBle(device_name_);
             }
             SetBleAdvertising(enable_ble && ble_started);
             ble_advertising = enable_ble;
+        } else if (enable_ble && ble_started && ble_synced) {
+            const uint16_t conn = ble_connection;
+            if (conn != kNoConnection) {
+                if (prev_ble_low_power != suspended) {
+                    UpdateBleConnParams(conn, suspended);
+                }
+            } else if (prev_ble_low_power != suspended) {
+                ble_gap_adv_stop();
+                Advertise();
+            } else if (!ble_gap_adv_active()) {
+                Advertise();
+            }
         }
-        if (!suspended && ble_applied != current.ble_enabled) {
+        if (ble_applied != current.ble_enabled) {
             Settings("badge", true).SetBool("ble", current.ble_enabled);
             ble_applied = current.ble_enabled;
         }
@@ -1039,8 +1339,8 @@ void BadgeConnectivity::Run() {
             ble_svc_bas_battery_level_set(std::clamp(battery, 0, 100));
             last_battery = battery;
         }
-        current.ble_available = !suspended && ble_synced;
-        current.ble_connected = !suspended && ble_connection != kNoConnection;
+        current.ble_available = ble_synced;
+        current.ble_connected = ble_connection != kNoConnection;
         {
             std::lock_guard lock(mutex_);
             status_ = current;
@@ -1048,7 +1348,17 @@ void BadgeConnectivity::Run() {
                 status_.wifi_setup = PendingWifiSetup(pending_wifi_);
             }
         }
-        ulTaskNotifyTake(pdTRUE, suspended ? portMAX_DELAY : pdMS_TO_TICKS(250));
+        TickType_t wait_ticks = pdMS_TO_TICKS(250);
+        if (suspended) {
+            if (!station_enabled || current.wifi_connected || reconnect_blocked ||
+                !has_any_saved()) {
+                wait_ticks = portMAX_DELAY;
+            } else if (deadline == 0) {
+                const int64_t remaining_us = retry_after - esp_timer_get_time();
+                wait_ticks = remaining_us > 0 ? pdMS_TO_TICKS((remaining_us + 999) / 1000) : 1;
+            }
+        }
+        ulTaskNotifyTake(pdTRUE, wait_ticks);
     }
 }
 #endif

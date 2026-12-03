@@ -28,8 +28,9 @@ constexpr uint32_t kBlue = BadgeTheme::kBlue;
 constexpr uint32_t kGrid = 0xb2c4e0;
 constexpr uint32_t kRingTrack = BadgeTheme::kDivider;
 constexpr uint32_t kAmountInk = BadgeTheme::kInk;
+constexpr uint32_t kAmountOnColor = 0xffffff;
 constexpr uint32_t kUnavailableSpend = BadgeTheme::kSky;
-constexpr std::array<uint32_t, 3> kSpendColors{0x2ab78b, 0xecb339, 0xee6178};
+constexpr std::array<uint32_t, 3> kSpendColors{0x1ba97f, 0xe59d24, 0xe24d68};
 constexpr const char* kUsagePending = "官方用量未同步";
 
 int TextWidth(const char* text, const lv_font_t* font) {
@@ -158,8 +159,50 @@ void DeepSeekHome::Setup(lv_obj_t* screen, const lv_font_t* text_font) {
     lv_obj_set_style_line_color(chart_, lv_color_hex(kBlue), 0);
     lv_obj_set_style_line_width(chart_, 3, 0);
     lv_obj_set_style_line_rounded(chart_, true, 0);
+    lv_obj_add_event_cb(
+        chart_,
+        [](lv_event_t* event) {
+            auto* self = static_cast<DeepSeekHome*>(lv_event_get_user_data(event));
+            auto* layer = lv_event_get_layer(event);
+            lv_area_t coords{};
+            lv_obj_get_coords(self->chart_, &coords);
+            const int bottom = coords.y1 + kPlotHeight;
+            lv_draw_rect_dsc_t fill;
+            lv_draw_rect_dsc_init(&fill);
+            fill.bg_color = lv_color_hex(kBlue);
+            fill.bg_opa = LV_OPA_20;
+            fill.bg_grad.dir = LV_GRAD_DIR_VER;
+            fill.bg_grad.stops_count = 2;
+            fill.bg_grad.stops[0].color = lv_color_hex(kBlue);
+            fill.bg_grad.stops[0].opa = LV_OPA_20;
+            fill.bg_grad.stops[0].frac = 0;
+            fill.bg_grad.stops[1].color = lv_color_hex(kBlue);
+            fill.bg_grad.stops[1].opa = LV_OPA_TRANSP;
+            fill.bg_grad.stops[1].frac = 255;
+            constexpr int kStep = 2;
+            for (size_t seg = 0; seg + 1 < self->plot_.size(); ++seg) {
+                const float x0 = static_cast<float>(self->plot_[seg].x);
+                const float y0 = static_cast<float>(self->plot_[seg].y);
+                const float x1 = static_cast<float>(self->plot_[seg + 1].x);
+                const float y1 = static_cast<float>(self->plot_[seg + 1].y);
+                const float dx = std::max(1.0f, x1 - x0);
+                for (int x = static_cast<int>(x0); x < static_cast<int>(x1); x += kStep) {
+                    const float t = (x - x0) / dx;
+                    const int top = coords.y1 + static_cast<int>(std::lround(y0 + (y1 - y0) * t));
+                    if (top < bottom) {
+                        const lv_area_t col{coords.x1 + x, top,
+                                            coords.x1 + std::min<int>(x + kStep - 1, static_cast<int>(x1)),
+                                            bottom};
+                        lv_draw_rect(layer, &fill, &col);
+                    }
+                }
+            }
+        },
+        LV_EVENT_DRAW_MAIN_BEGIN, this);
     for (auto*& dot : dots_) {
-        dot = Rectangle(details_, 7, 7, kBlue, LV_RADIUS_CIRCLE);
+        dot = Rectangle(details_, 9, 9, kBlue, LV_RADIUS_CIRCLE);
+        lv_obj_set_style_border_color(dot, lv_color_hex(BadgeTheme::kSurface), 0);
+        lv_obj_set_style_border_width(dot, 2, 0);
         lv_obj_add_flag(dot, LV_OBJ_FLAG_HIDDEN);
     }
 
@@ -174,8 +217,8 @@ void DeepSeekHome::Setup(lv_obj_t* screen, const lv_font_t* text_font) {
     amount_ = Label(details_, text_font, "", kCenter, 0, kAmountInk);
     lv_obj_set_style_max_width(amount_, 180, 0);
     lv_label_set_long_mode(amount_, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_set_style_pad_all(amount_, 4, 0);
-    lv_obj_set_style_pad_hor(amount_, 8, 0);
+    lv_obj_set_style_pad_ver(amount_, 5, 0);
+    lv_obj_set_style_pad_hor(amount_, 11, 0);
     lv_obj_set_style_radius(amount_, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_opa(amount_, LV_OPA_COVER, 0);
     lv_obj_add_flag(amount_, LV_OBJ_FLAG_HIDDEN);
@@ -329,7 +372,7 @@ void DeepSeekHome::UpdateChart(const DeepSeekUsage& usage) {
         const int x = kPlotWidth * i / 6;
         const int y = kPlotHeight - tokens[i] * kPlotHeight / top;
         plot_[i] = {x, y};
-        lv_obj_set_pos(dots_[i], kPlotX + x - 3, kPlotY + y - 3);
+        lv_obj_set_pos(dots_[i], kPlotX + x - 4, kPlotY + y - 4);
         lv_obj_remove_flag(dots_[i], LV_OBJ_FLAG_HIDDEN);
     }
     lv_line_set_points_mutable(chart_, plot_.data(), plot_.size());
@@ -358,6 +401,7 @@ void DeepSeekHome::UpdateSpend(const DeepSeekUsage::Spend& spend) {
     if (spend.progress < 0) {
         ClearSpend();
         lv_label_set_text(amount_, spend.text.data());
+        lv_obj_set_style_text_color(amount_, lv_color_hex(kAmountInk), 0);
         lv_obj_set_style_bg_color(amount_, lv_color_hex(kUnavailableSpend), 0);
         lv_obj_remove_flag(amount_, LV_OBJ_FLAG_HIDDEN);
         PlaceSpendLabel();
@@ -368,6 +412,7 @@ void DeepSeekHome::UpdateSpend(const DeepSeekUsage::Spend& spend) {
     lv_arc_set_value(ring_, spend.progress);
     lv_obj_set_style_arc_color(ring_, color, LV_PART_INDICATOR);
     lv_obj_set_style_bg_color(marker_, color, 0);
+    lv_obj_set_style_text_color(amount_, lv_color_hex(kAmountOnColor), 0);
     lv_obj_set_style_bg_color(amount_, color, 0);
     lv_obj_set_style_line_color(leader_, color, 0);
     lv_label_set_text(amount_, spend.text.data());

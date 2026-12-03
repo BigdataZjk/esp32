@@ -24,7 +24,7 @@ constexpr uint8_t kAccelX = 0x35;
 constexpr uint8_t kAutoIncrement = 0x60;
 constexpr uint8_t kPowerDown = kAutoIncrement | 0x01;
 constexpr uint8_t kLowPower128Hz = 0x0c;
-constexpr uint32_t kSampleMs = 16;
+constexpr uint32_t kSampleMs = 14;
 constexpr int kI2cTimeoutMs = 20;
 constexpr int kCenter = DISPLAY_WIDTH / 2;
 constexpr float kWall = kCenter - 24.0f;
@@ -68,8 +68,8 @@ void DrawSprite(uint16_t* pixels, int radius, uint32_t tint) {
             const float crescent = Glow(u + 0.27f, v + 0.65f, 0.56f, 0.25f);
             const float glint = Glow(u + 0.44f, v + 0.53f, 0.27f, 0.12f);
             const float lower = Glow(u - 0.29f, v - 0.68f, 0.56f, 0.26f);
-            const float pigment = std::clamp(0.12f + 0.49f * rim + 0.14f * lower + 0.11f * v,
-                                             0.07f, 0.68f);
+            const float pigment = std::clamp(0.10f + 0.38f * rim + 0.11f * lower + 0.08f * v,
+                                             0.05f, 0.54f);
             const float reflection = Unit(0.58f * crescent + 0.76f * glint + 0.30f * lower);
             const auto channel = [&](int shift) {
                 const int base = (DeepSeekHome::kBackgroundColor >> shift) & 255;

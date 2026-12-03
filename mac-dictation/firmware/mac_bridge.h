@@ -25,6 +25,7 @@ public:
 
     uint32_t Begin(Mode mode);
     void ReleaseAssistant(uint32_t session);
+    void ReleaseDictation(uint32_t session);
     void InterruptAssistantPlayback();
     void SetScreenOn(bool on);
 
@@ -105,6 +106,9 @@ private:
     bool waiting_for_wifi_ = false;
     bool capture_sent_ = false;
     bool capture_end_sent_ = false;
+    bool dictation_button_down_ = false;
+    bool dictation_hold_ = false;
+    bool dictation_hold_sent_ = false;
     bool speaker_buffered_ = false;
     uint32_t speaker_credit_ = 0;
     uint32_t speaker_frames_ = 0;
