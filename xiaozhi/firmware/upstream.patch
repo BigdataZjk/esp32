@@ -38,13 +38,12 @@ index 8577324d3a554855f302a8f4f8686589bdf56b4e..7431b450811eb88cf6a105e6c35bc37b
  endif()
  idf_component_register(SRCS ${SOURCES}
                      EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS}
-@@ -1234,6 +1237,12 @@ idf_component_register(SRCS ${SOURCES}
+@@ -1234,6 +1237,11 @@ idf_component_register(SRCS ${SOURCES}
                          ${MAIN_PRIV_REQUIRES_EXTRA}
                      )
  
 +if(CONFIG_WAVESHARE_1_75C_MAC_BRIDGE AND NOT CMAKE_BUILD_EARLY_EXPANSION)
-+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/boards/${BOARD_DIR}/badge_motion.cc"
-+        "${CMAKE_CURRENT_SOURCE_DIR}/boards/${BOARD_DIR}/esp32-s3-touch-amoled-1.75.cc"
++    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/boards/${BOARD_DIR}/esp32-s3-touch-amoled-1.75.cc"
 +        APPEND PROPERTY COMPILE_OPTIONS -O2)
 +endif()
 +

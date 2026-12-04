@@ -76,6 +76,7 @@ public:
     void SetWifiEnabled(bool enabled);
     void SetStandby(bool standby);
     void SetSuspended(bool suspended);
+    void SetDeepSuspended(bool deep_suspended);
     void RequestWifiReconnect();
     std::optional<uint32_t> ScanWifi();
     bool ConfigureWifi(const char* ssid, const char* password, uint32_t request = 0);
@@ -129,9 +130,14 @@ private:
     std::atomic<int> wifi_disconnect_reason_{0};
     std::atomic<bool> standby_{false};
     std::atomic<bool> suspended_{false};
+    std::atomic<bool> deep_suspended_{false};
     esp_netif_t* station_ = nullptr;
     bool want_wifi_ = true;
     bool want_ble_ = true;
     bool scan_requested_ = false;
     WifiProfile pending_wifi_;
+    WifiProfile saved_;
+    WifiProfile attempt_;
+    WifiProfile requested_;
+    WifiProfile auto_requested_;
 };

@@ -45,7 +45,7 @@ constexpr int64_t kConnectTimeoutUs = 15000000;
 constexpr int64_t kEnterpriseTimeoutUs = 37000000;
 constexpr int64_t kRetryDelayUs = 5000000;
 constexpr int64_t kSuspendedRetryDelayUs = 60000000;
-constexpr uint16_t kWifiListenInterval = 10;
+constexpr uint16_t kWifiListenInterval = 15;
 constexpr uint16_t kNoConnection = BLE_HS_CONN_HANDLE_NONE;
 constexpr uint32_t kPinNotChecked = UINT32_MAX;
 constexpr char kEnterpriseNamespace[] = "badge_eap";
@@ -562,6 +562,12 @@ void BadgeConnectivity::SetSuspended(bool suspended) {
     }
 }
 
+void BadgeConnectivity::SetDeepSuspended(bool deep_suspended) {
+    if (deep_suspended_.exchange(deep_suspended) != deep_suspended && worker_) {
+        xTaskNotifyGive(worker_);
+    }
+}
+
 void BadgeConnectivity::RequestWifiReconnect() {
     wifi_reconnect_requested_ = true;
     if (worker_) {
@@ -941,19 +947,24 @@ void BadgeConnectivity::Run() {
         ESP_LOGE(kTag, "Station initialization failed");
     }
     auto& saved_networks = SsidManager::GetInstance();
-    WifiProfile saved = LoadInitialWifiProfile();
+    auto& saved = saved_;
+    auto& attempt = attempt_;
+    auto& requested = requested_;
+    saved = LoadInitialWifiProfile();
+    attempt = {};
+    requested = {};
+    auto_requested_ = {};
     auto has_any_saved = [&]() {
         return !saved.ssid.empty() || !saved_networks.GetSsidList().empty() ||
                !LoadEnterpriseSsids().empty();
     };
 
-    WifiProfile attempt;
-    WifiProfile requested;
     std::string eap_ca;  // ESP-IDF borrows the certificate until EAP is disabled.
     bool manual_attempt = false;
     bool fast_attempt = false;
     bool scan_pending = false;
     bool auto_scan_needed = false;
+    bool auto_restart = false;
     bool station_started = false;
     wifi_ps_type_t wifi_power_save = WIFI_PS_NONE;
     bool wifi_applied = want_wifi_;
@@ -986,8 +997,9 @@ void BadgeConnectivity::Run() {
         }
         config.sta.scan_method = fast ? WIFI_FAST_SCAN : WIFI_ALL_CHANNEL_SCAN;
         config.sta.channel = fast ? attempt.channel : 0;
-        if (fast && std::any_of(attempt.bssid.begin(), attempt.bssid.end(),
-                                [](uint8_t byte) { return byte != 0; })) {
+        if (fast && !attempt.enterprise &&
+            std::any_of(attempt.bssid.begin(), attempt.bssid.end(),
+                        [](uint8_t byte) { return byte != 0; })) {
             config.sta.bssid_set = true;
             std::copy(attempt.bssid.begin(), attempt.bssid.end(), config.sta.bssid);
         }
@@ -1016,6 +1028,7 @@ void BadgeConnectivity::Run() {
 
     while (true) {
         const bool suspended = suspended_;
+        const bool deep_suspended = suspended && deep_suspended_;
         bool new_request = false;
         {
             std::lock_guard lock(mutex_);
@@ -1038,12 +1051,13 @@ void BadgeConnectivity::Run() {
         current.wifi_channel = 0;
         current.network.clear();
         current.address.clear();
-        const bool station_enabled = wifi_ready && current.wifi_enabled;
+        const bool station_enabled = wifi_ready && current.wifi_enabled && !deep_suspended;
         if (wifi_ready) {
             const bool need_restart_for_request =
-                new_request && wifi_station_ready_ &&
-                (wifi_associated_ || wifi_got_ip_ || deadline != 0 || attempt.enterprise ||
-                 requested.enterprise);
+                wifi_station_ready_ &&
+                ((new_request && (wifi_associated_ || wifi_got_ip_ || deadline != 0 ||
+                                  attempt.enterprise || requested.enterprise)) ||
+                 std::exchange(auto_restart, false));
             // Restart the station before replacing an active or enterprise join so old
             // association, EAP, and DHCP events drain cleanly from the event loop.
             if (station_started && (!station_enabled || need_restart_for_request)) {
@@ -1077,6 +1091,8 @@ void BadgeConnectivity::Run() {
                 }
             } else if (!station_enabled) {
                 requested = {};
+                auto_requested_ = {};
+                auto_restart = false;
                 scan_pending = false;
                 if (suspended) {
                     current.wifi_setup = {};
@@ -1091,11 +1107,21 @@ void BadgeConnectivity::Run() {
                 if (reconnect_requested) {
                     reconnect_blocked = false;
                     retry_after = 0;
+                    if (!wifi_got_ip_) {
+                        auto_scan_needed = true;
+                        if (deadline && !manual_attempt && !wifi_associated_ &&
+                            esp_timer_get_time() - connect_started >= 2000000) {
+                            esp_wifi_disconnect();
+                            deadline = 0;
+                        }
+                    }
                 }
                 const auto target_power_save =
-                    suspended && wifi_got_ip_ && requested.ssid.empty() && !scan_pending
+                    suspended && wifi_got_ip_ && requested.ssid.empty() &&
+                            auto_requested_.ssid.empty() && !scan_pending
                         ? WIFI_PS_MAX_MODEM
-                    : standby_ && wifi_got_ip_ && requested.ssid.empty() && !scan_pending
+                    : standby_ && wifi_got_ip_ && requested.ssid.empty() &&
+                            auto_requested_.ssid.empty() && !scan_pending
                         ? WIFI_PS_MIN_MODEM
                         : WIFI_PS_NONE;
                 if (target_power_save != wifi_power_save) {
@@ -1105,10 +1131,16 @@ void BadgeConnectivity::Run() {
                     }
                 }
                 if (!requested.ssid.empty()) {
+                    auto_requested_ = {};
                     connect_started = esp_timer_get_time();
                     auto next = std::exchange(requested, {});
                     const bool fast = next.channel >= 1 && next.channel <= 13;
                     connect(std::move(next), true, fast);
+                } else if (!auto_requested_.ssid.empty()) {
+                    connect_started = esp_timer_get_time();
+                    auto next = std::exchange(auto_requested_, {});
+                    const bool fast = next.channel >= 1 && next.channel <= 13;
+                    connect(std::move(next), false, fast);
                 }
                 const auto now = esp_timer_get_time();
                 const int tls_alert = badge_eap_peer_alert();
@@ -1237,14 +1269,26 @@ void BadgeConnectivity::Run() {
                                                              attempt.pinned_rsa, associated, reason);
                     }
                     const auto retry_delay = suspended ? kSuspendedRetryDelayUs : kRetryDelayUs;
+                    auto schedule_auto_candidate = [&](WifiProfile candidate) {
+                        const bool need_clean_restart =
+                            candidate.enterprise.has_value() || attempt.enterprise.has_value();
+                        if (need_clean_restart) {
+                            auto_requested_ = std::move(candidate);
+                            auto_restart = true;
+                            deadline = 0;
+                            xTaskNotifyGive(worker_);
+                        } else {
+                            connect_started = esp_timer_get_time();
+                            const bool fast = candidate.channel >= 1 && candidate.channel <= 13;
+                            connect(std::move(candidate), false, fast);
+                        }
+                    };
                     if (fast_attempt && !rejected) {
                         if (!manual_attempt && no_ap) {
                             esp_wifi_disconnect();
                             ScanNetworks(current);
                             if (auto candidate = FindVisibleSaved()) {
-                                connect_started = esp_timer_get_time();
-                                const bool fast = candidate->channel >= 1 && candidate->channel <= 13;
-                                connect(std::move(*candidate), false, fast);
+                                schedule_auto_candidate(std::move(*candidate));
                             } else {
                                 auto_scan_needed = true;
                                 deadline = 0;
@@ -1272,15 +1316,25 @@ void BadgeConnectivity::Run() {
                     }
                 }
                 wifi_connected_ = current.wifi_connected;
-                if (!current.wifi_connected && !deadline && !reconnect_blocked &&
-                    now >= retry_after && has_any_saved()) {
+                if (!current.wifi_connected && !deadline && !auto_restart &&
+                    auto_requested_.ssid.empty() && !reconnect_blocked && now >= retry_after &&
+                    has_any_saved()) {
                     const auto retry_delay = suspended ? kSuspendedRetryDelayUs : kRetryDelayUs;
                     if (auto_scan_needed || saved.ssid.empty()) {
                         ScanNetworks(current);
                         if (auto candidate = FindVisibleSaved()) {
-                            connect_started = esp_timer_get_time();
-                            const bool fast = candidate->channel >= 1 && candidate->channel <= 13;
-                            connect(std::move(*candidate), false, fast);
+                            const bool need_clean_restart =
+                                candidate->enterprise.has_value() || attempt.enterprise.has_value();
+                            if (need_clean_restart) {
+                                auto_requested_ = std::move(*candidate);
+                                auto_restart = true;
+                                xTaskNotifyGive(worker_);
+                            } else {
+                                connect_started = esp_timer_get_time();
+                                const bool fast =
+                                    candidate->channel >= 1 && candidate->channel <= 13;
+                                connect(std::move(*candidate), false, fast);
+                            }
                         } else {
                             auto_scan_needed = true;
                             retry_after = esp_timer_get_time() + retry_delay;
@@ -1299,15 +1353,18 @@ void BadgeConnectivity::Run() {
             current.wifi_setup.connecting = false;
             current.wifi_setup.error = "Wi-Fi 暂不可用";
         }
-        current.wifi_connecting = deadline != 0 || !requested.ssid.empty();
+        current.wifi_connecting =
+            deadline != 0 || !requested.ssid.empty() || !auto_requested_.ssid.empty();
         if (current.wifi_connecting) {
-            current.network = requested.ssid.empty() ? attempt.ssid : requested.ssid;
+            current.network = !requested.ssid.empty()         ? requested.ssid
+                              : !auto_requested_.ssid.empty() ? auto_requested_.ssid
+                                                              : attempt.ssid;
         }
         if (wifi_applied != current.wifi_enabled) {
             Settings("badge", true).SetBool("wifi", current.wifi_enabled);
             wifi_applied = current.wifi_enabled;
         }
-        const bool enable_ble = current.ble_enabled;
+        const bool enable_ble = current.ble_enabled && !deep_suspended;
         const bool prev_ble_low_power = ble_low_power.exchange(suspended);
         if (enable_ble != ble_advertising ||
             (!ble_started && enable_ble && current.ble_enabled != ble_applied)) {

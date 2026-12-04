@@ -45,6 +45,7 @@ static_assert(kSpeakerPrime < kSpeakerWindow && kSpeakerWindow <= MAX_DECODE_PAC
 constexpr uint64_t kActivePollUs = 10000;
 constexpr uint64_t kStandbyPollUs = 50000;
 constexpr int64_t kSuspendDelayUs = 30 * 1000000LL;
+constexpr uint64_t kDeepSuspendDelayUs = 2ULL * 3600 * 1000000;
 
 const char* Field(const cJSON* root, const char* key) {
     const auto* value = cJSON_GetObjectItemCaseSensitive(root, key);
@@ -73,6 +74,10 @@ MacBridge::MacBridge(std::function<void(const DeepSeekBalance::Update&)> dashboa
       connectivity_(connectivity), wifi_(connectivity), balance_(connectivity) {}
 
 MacBridge::~MacBridge() {
+    if (deep_suspend_timer_) {
+        esp_timer_stop(deep_suspend_timer_);
+        esp_timer_delete(deep_suspend_timer_);
+    }
     if (timer_) {
         esp_timer_stop(timer_);
         esp_timer_delete(timer_);
@@ -107,6 +112,22 @@ bool MacBridge::Start() {
     };
     ESP_ERROR_CHECK(esp_timer_create(&args, &timer_));
     ESP_ERROR_CHECK(esp_timer_start_periodic(timer_, standby_ ? kStandbyPollUs : kActivePollUs));
+    const esp_timer_create_args_t deep_args = {
+        .callback = [](void* arg) {
+            auto* self = static_cast<MacBridge*>(arg);
+            Application::GetInstance().Schedule([self] {
+                if (self->suspended_ && !usb_serial_jtag_is_connected()) {
+                    self->connectivity_.SetDeepSuspended(true);
+                    ESP_LOGI(kTag, "Deep suspend entered (radios off after 2h idle)");
+                }
+            });
+        },
+        .arg = this,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "mac_deep_suspend",
+        .skip_unhandled_events = true,
+    };
+    ESP_ERROR_CHECK(esp_timer_create(&deep_args, &deep_suspend_timer_));
     return true;
 }
 
@@ -186,9 +207,25 @@ void MacBridge::SetSuspended(bool suspended) {
         }
         wifi_.SetSuspended(true);
         connectivity_.SetSuspended(true);
+        if (driver_installed_ && !usb_serial_jtag_is_connected()) {
+            usb_serial_jtag_driver_uninstall();
+            driver_installed_ = false;
+        }
+        if (deep_suspend_timer_) {
+            esp_timer_stop(deep_suspend_timer_);
+            esp_timer_start_once(deep_suspend_timer_, kDeepSuspendDelayUs);
+        }
         suspend_hardware_(true);
     } else {
+        if (deep_suspend_timer_) {
+            esp_timer_stop(deep_suspend_timer_);
+        }
+        connectivity_.SetDeepSuspended(false);
         suspend_hardware_(false);
+        if (!driver_installed_) {
+            usb_serial_jtag_driver_config_t config = {.tx_buffer_size = 4096, .rx_buffer_size = 4096};
+            driver_installed_ = usb_serial_jtag_driver_install(&config) == ESP_OK;
+        }
         if (driver_installed_) {
             for (int batch = 0; batch < 2; ++batch) {
                 usb_serial_jtag_read_bytes(decoded_.data(), decoded_.size(), 0);

@@ -43,7 +43,6 @@
 #include "assets/lang_config.h"
 #include "badge_connectivity.h"
 #include "badge_listening.h"
-#include "badge_motion.h"
 #include "badge_settings.h"
 #include "badge_theme.h"
 #include "deepseek_home.h"
@@ -85,7 +84,7 @@ public:
         // Enable ALDO1(MIC)
         WriteReg(0x90, 0x01);
 
-        WriteReg(0x64, 0x02); // CV charger voltage setting to 4.1V
+        WriteReg(0x64, 0x03); // CV charger voltage setting to 4.2V
 
         WriteReg(0x61, 0x02); // set Main battery precharge current to 50mA
         WriteReg(0x62, 0x08); // set Main battery charger current to 400mA ( 0x08-200mA, 0x09-300mA, 0x0A-400mA )
@@ -389,7 +388,7 @@ public:
         }
     }
 
-    void SetupDashboard(i2c_master_bus_handle_t bus, BadgeConnectivity& connectivity,
+    void SetupDashboard(BadgeConnectivity& connectivity,
                         std::function<void()> power_off,
                         std::function<void(bool)> on_screen,
                         std::function<bool()> keep_awake) {
@@ -405,11 +404,7 @@ public:
         auto* screen = lv_screen_active();
         const auto* font = theme->text_font()->font();
         SetupMainPages(screen, *theme);
-        backdrop_.Setup(bus, dashboard_,
-                        [this](const lv_draw_buf_t& background, std::span<const lv_area_t> damage) {
-                            return FlushBackdrop(background, damage);
-                        });
-        settings_.Setup(screen, font, connectivity, backdrop_, std::move(power_off), [this] {
+        settings_.Setup(screen, font, connectivity, std::move(power_off), [this] {
             if (slide_ == Slide::None) {
                 StartSlide(Slide::CloseSettings);
                 AnimateSlide(DISPLAY_HEIGHT);
@@ -475,8 +470,6 @@ public:
                 self->ApplyDimBrightness(self->brightness_);
             }
         }, 250, this);
-        backdrop_.SetScreenOn(screen_on_);
-        UpdateBackdropScene();
     }
 
     void AttachTouch(lv_indev_t* touch) {
@@ -845,10 +838,7 @@ private:
         }
     }
 
-    void UpdateBackdropScene() {
-        backdrop_.SetVisible(screen_on_ && main_page_ == MainPage::DeepSeek &&
-                             slide_ == Slide::None && !IsDictating() && !settings_.IsVisible());
-    }
+    void UpdateBackdropScene() {}
 
     void SetMotionBoost(bool enabled) {
         if (motion_lock_ && motion_boosted_ != enabled) {
@@ -1061,71 +1051,6 @@ private:
             const auto* source = pixels + (y - area.y1) * stride + (x - area.x1) * sizeof(uint16_t);
             std::memcpy(row, source, count * sizeof(uint16_t));
         });
-    }
-
-    bool FlushBackdrop(const lv_draw_buf_t& background, std::span<const lv_area_t> damage) {
-        constexpr size_t page = static_cast<size_t>(MainPage::DeepSeek);
-        auto* foreground = dashboard_.ForegroundFrame();
-        if (!foreground || foreground->header.w != DISPLAY_WIDTH ||
-            foreground->header.h != DISPLAY_HEIGHT || !status_overlay_ || status_overlay_dirty_ ||
-            !page_cache_ready_[page] || page_cache_dirty_[page] || repaint_after_carousel_ ||
-            !screen_on_ || PageIndex() != page || swipe_ != Swipe::Ready || slide_ != Slide::None ||
-            compositing_ || IsDictating() || settings_.IsVisible() ||
-            !lv_obj_has_flag(toast_, LV_OBJ_FLAG_HIDDEN)) {
-            return false;
-        }
-        auto& frame = page_frames_[page];
-        for (auto area : damage) {
-            AlignPanelArea(area);
-            const bool sent = TransferArea(area, NavigationProgress(), [&](uint16_t* row, int y, int x, int count) {
-                const auto* color = background.data + y * background.header.stride + x * sizeof(uint16_t);
-                const auto* detail = reinterpret_cast<const lv_color32_t*>(
-                                         foreground->data + y * foreground->header.stride) +
-                                     x;
-                const auto bytes = count * sizeof(uint16_t);
-                std::memcpy(row, color, bytes);
-                constexpr int block_width = DeepSeekHome::kForegroundBlockWidth;
-                uint32_t blocks =
-                    dashboard_.ForegroundBlocks(y) & (~uint32_t{0} << (x / block_width));
-                for (; blocks; blocks &= blocks - 1) {
-                    const int left = std::countr_zero(blocks) * block_width - x;
-                    if (left >= count) {
-                        break;
-                    }
-                    const int end = std::min(count, left + block_width);
-                    for (int column = std::max(0, left); column < end; ++column) {
-                        const auto pixel = detail[column];
-                        if (!pixel.alpha) {
-                            continue;
-                        }
-                        if (pixel.alpha == LV_OPA_COVER) {
-                            row[column] =
-                                lv_color_to_u16(lv_color_make(pixel.red, pixel.green, pixel.blue));
-                            continue;
-                        }
-                        // Match LVGL's ARGB8888 to RGB565 rounding when it repaints the page.
-                        const auto background = row[column];
-                        const int alpha = pixel.alpha;
-                        const int inverse = LV_OPA_COVER - alpha;
-                        const int red =
-                            ((pixel.red >> 3) * alpha + (background >> 11) * inverse) >> 8;
-                        const int green =
-                            ((pixel.green >> 2) * alpha + ((background >> 5) & 63) * inverse) >> 8;
-                        const int blue =
-                            ((pixel.blue >> 3) * alpha + (background & 31) * inverse) >> 8;
-                        row[column] = (red << 11) | (green << 5) | blue;
-                    }
-                }
-                std::memcpy(frame.data + y * frame.header.stride + x * sizeof(uint16_t), row,
-                            bytes);
-            });
-            if (!sent) {
-                return false;
-            }
-        }
-        // Let the port service the next due sample without another RTOS tick of event wait.
-        lvgl_port_task_wake(LVGL_PORT_EVENT_USER, nullptr);
-        return true;
     }
 
     template <class CopyRow>
@@ -1876,7 +1801,6 @@ private:
         repaint_after_carousel_ = false;
         dashboard_.SetMoving(false);
         lv_display_enable_invalidation(display_, enabled);
-        backdrop_.SetScreenOn(enabled);
         auto* refresh = lv_display_get_refr_timer(display_);
         if (enabled) {
             main_page_ = MainPage::DeepSeek;
@@ -1924,7 +1848,6 @@ private:
     DeepSeekHome dashboard_;
     BadgeSettings settings_;
     BadgeListening listening_;
-    BadgeMotion backdrop_;
     BadgeConnectivity* connectivity_ = nullptr;
     uint8_t* dma_strips_ = nullptr;
     size_t dma_strip_bytes_ = 0;
@@ -2141,7 +2064,7 @@ private:
                 }
             }
             const int poll_ms = pressed_at || display_->ScreenOn() ? 20
-                                : suspended_                        ? 400
+                                : suspended_                        ? 800
                                                                     : 100;
             vTaskDelay(pdMS_TO_TICKS(poll_ms));
         }
@@ -2374,7 +2297,7 @@ public:
         bridge_ = protocol.get();
         usb_powered_.store(pmic_->UsbPowered(), std::memory_order_relaxed);
         display_->SetupDashboard(
-            i2c_bus_, connectivity_, [this] { PowerOff(); },
+            connectivity_, [this] { PowerOff(); },
             [this](bool on) {
                 Application::GetInstance().Schedule([this, on] { bridge_->SetScreenOn(on); });
             },

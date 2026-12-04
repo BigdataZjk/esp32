@@ -3,7 +3,6 @@
 #if CONFIG_WAVESHARE_1_75C_MAC_BRIDGE
 #include "badge_settings.h"
 
-#include "badge_motion.h"
 #include "badge_phone.h"
 #include "badge_theme.h"
 #include "application.h"
@@ -143,10 +142,9 @@ std::string BatteryStatus() {
 }  // namespace
 
 void BadgeSettings::Setup(lv_obj_t* screen, const lv_font_t* font, BadgeConnectivity& connectivity,
-                          BadgeMotion& backdrop, std::function<void()> power_off,
+                          std::function<void()> power_off,
                           std::function<void()> close) {
     connectivity_ = &connectivity;
-    backdrop_ = &backdrop;
     font_ = font;
     power_off_ = std::move(power_off);
     close_ = std::move(close);
@@ -306,17 +304,9 @@ void BadgeSettings::BuildAudioDisplay() {
     AddSlider("音量", 94, 0, board.GetAudioCodec()->output_volume(), false);
 
     auto* row = Box(content_, 0, 174, kContentWidth, 49, kCard);
+    lv_obj_set_style_radius(row, 22, 0);
     Label(row, font_, "自动息屏", LV_ALIGN_LEFT_MID, 15, 0);
     Label(row, font_, "30秒暗/1分息", LV_ALIGN_RIGHT_MID, -15, 0, kAccent);
-
-    if (backdrop_->Available()) {
-        auto* toggle = Toggle(content_, font_, "光谱气泡", [](lv_event_t* event) {
-            auto* backdrop = static_cast<BadgeMotion*>(lv_event_get_user_data(event));
-            backdrop->SetEnabled(lv_obj_has_state(lv_event_get_target_obj(event), LV_STATE_CHECKED));
-        }, backdrop_, 231);
-        lv_obj_set_style_radius(lv_obj_get_parent(toggle), 22, 0);
-        SetToggle(toggle, backdrop_->Enabled());
-    }
 }
 
 void BadgeSettings::AddSlider(const char* title, int y, int minimum, int value, bool brightness) {

@@ -93,6 +93,7 @@ private:
     MacWifiLink wifi_;
     DeepSeekBalance balance_;
     esp_timer_handle_t timer_ = nullptr;
+    esp_timer_handle_t deep_suspend_timer_ = nullptr;
     bool driver_installed_ = false;
     bool audio_ready_ = false;
     bool channel_open_ = false;

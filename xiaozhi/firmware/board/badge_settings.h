@@ -6,12 +6,10 @@
 
 #include "badge_connectivity.h"
 
-class BadgeMotion;
-
 class BadgeSettings {
 public:
     void Setup(lv_obj_t* screen, const lv_font_t* font, BadgeConnectivity& connectivity,
-               BadgeMotion& backdrop, std::function<void()> power_off, std::function<void()> close);
+               std::function<void()> power_off, std::function<void()> close);
     void Show();
     void Hide();
     void MoveToY(int32_t y);
@@ -40,7 +38,6 @@ private:
     void AddSlider(const char* title, int y, int minimum, int value, bool brightness);
 
     BadgeConnectivity* connectivity_ = nullptr;
-    BadgeMotion* backdrop_ = nullptr;
     std::function<void()> power_off_;
     std::function<void()> close_;
     const lv_font_t* font_ = nullptr;
